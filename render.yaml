@@ -41,7 +41,7 @@ services:
       - key: IDENTITY_SERVICE_URL
         value: https://learnzy-identity.onrender.com
       - key: LEARNING_SERVICE_URL
-        value: https://learnzy-learning.onrender.com
+        value: https://learnzy-learning-mv55.onrender.com
       - key: TUTOR_SERVICE_URL
         value: https://learnzy-tutor.onrender.com
       # Upstash Redis REST (leave blank to use built-in In-Memory fallback)
@@ -119,7 +119,7 @@ services:
     envVars:
       - fromGroup: learnzy-shared-secrets
       - key: LEARNING_SERVICE_URL
-        value: https://learnzy-learning.onrender.com
+        value: https://learnzy-learning-mv55.onrender.com
       # Google Gemini API (leave blank to use deterministic Thai Socratic fallback)
       - key: GEMINI_API_KEY
         sync: false
