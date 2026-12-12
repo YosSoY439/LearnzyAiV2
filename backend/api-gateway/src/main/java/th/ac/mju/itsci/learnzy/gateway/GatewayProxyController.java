@@ -28,7 +28,7 @@ import java.util.concurrent.Executors;
 @RestController
 public class GatewayProxyController {
 
-    private static final Duration HEALTH_CHECK_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration HEALTH_CHECK_TIMEOUT = Duration.ofSeconds(8);
 
     private static final Set<String> HOP_BY_HOP_HEADERS = Set.of(
             "connection",
@@ -41,7 +41,20 @@ public class GatewayProxyController {
             "upgrade",
             "host",
             "content-length",
-            "expect"
+            "expect",
+            "accept-encoding",
+            "cdn-loop",
+            "cf-ray",
+            "cf-connecting-ip",
+            "cf-ipcountry",
+            "cf-visitor",
+            "cf-ew-via",
+            "true-client-ip",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "x-forwarded-port",
+            "render-proxy-ttl",
+            "x-request-start"
     );
 
     private final QuotaRateLimitService quotaRateLimitService;
@@ -157,6 +170,8 @@ public class GatewayProxyController {
                 }
             }
         }
+        // Prevent downstream Render/Cloudflare proxies from returning compressed bytes without Content-Encoding forwarding
+        outbound.header("Accept-Encoding", "identity");
 
         try {
             HttpResponse<byte[]> upstream = httpClient.send(outbound.build(), HttpResponse.BodyHandlers.ofByteArray());

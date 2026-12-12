@@ -253,4 +253,23 @@ class ApiGatewayTests {
                 .andExpect(jsonPath("$.status", is(503)))
                 .andExpect(jsonPath("$.code", is("SERVICE_UNAVAILABLE")));
     }
+
+    @Test
+    void proxyShouldForceIdentityAcceptEncodingAndStripCloudflareLoopHeaders() throws Exception {
+        String token = JwtTokenUtil.issueToken(
+                21L, 5L, "student@mju01.ac.th", Role.STUDENT, 1, TEST_AUTH_SECRET, 3600
+        );
+
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + token)
+                        .header("Accept-Encoding", "gzip, deflate, br")
+                        .header("cdn-loop", "cloudflare; loops=1")
+                        .header("cf-ray", "1234567890abcdef"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok", is(true)));
+
+        assertEquals("identity", lastCapturedHeaders.get("accept-encoding"));
+        assertNull(lastCapturedHeaders.get("cdn-loop"));
+        assertNull(lastCapturedHeaders.get("cf-ray"));
+    }
 }
