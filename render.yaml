@@ -49,9 +49,9 @@ services:
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
-      # Comma-separated frontend origins, e.g. https://learnzy-v2.vercel.app
+      # Comma-separated frontend origins
       - key: LEARNZY_CORS_ORIGINS
-        sync: false
+        value: https://learnzy-ai-v2.vercel.app,http://localhost:3000
       # Extended timeouts to accommodate Free-tier cold starts and Gemini AI responses
       - key: GATEWAY_CONNECT_TIMEOUT_MS
         value: "5000"
