@@ -1,0 +1,3 @@
+rootProject.name = 'learnzy-v2-backend'
+
+include 'common-core', 'api-gateway', 'identity-school-service', 'learning-service', 'tutor-service'

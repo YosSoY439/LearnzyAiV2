@@ -1,0 +1,129 @@
+# ==============================================================================
+# LearnZy V2 — Render Blueprint (100% Free-Tier Microservices Architecture)
+# Deploy all 4 Spring Boot 4.2 / Java 21 backend services in one click.
+# See docs/DEPLOY_GUIDE.md for the full Supabase + Upstash + R2 + Render + Vercel guide.
+# ==============================================================================
+
+envVarGroups:
+  - name: learnzy-shared-secrets
+    envVars:
+      # Auto-generated 256-bit secrets shared identically across all 4 backend services
+      - key: LEARNZY_AUTH_SECRET
+        generateValue: true
+      - key: LEARNZY_GATEWAY_SECRET
+        generateValue: true
+      # Supabase PostgreSQL Transaction Pooler (enter once in Render Dashboard -> Env Groups)
+      # Example: jdbc:postgresql://aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres?prepareThreshold=0&sslmode=require
+      - key: SUPABASE_DB_URL
+        sync: false
+      - key: SUPABASE_DB_USER
+        sync: false
+      - key: SUPABASE_DB_PASSWORD
+        sync: false
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. API Gateway (Public entry point for Next.js Frontend on Vercel)
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: learnzy-gateway
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerContext: ./backend
+    dockerfilePath: ./backend/api-gateway/Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - fromGroup: learnzy-shared-secrets
+      # Note: Render Free web services communicate over public HTTPS URLs
+      # (Private Network / fromService hostport requires Starter+ paid instances).
+      # If Render appends a suffix to your service names, update these URLs in Dashboard.
+      - key: IDENTITY_SERVICE_URL
+        value: https://learnzy-identity.onrender.com
+      - key: LEARNING_SERVICE_URL
+        value: https://learnzy-learning.onrender.com
+      - key: TUTOR_SERVICE_URL
+        value: https://learnzy-tutor.onrender.com
+      # Upstash Redis REST (leave blank to use built-in In-Memory fallback)
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      # Comma-separated frontend origins, e.g. https://learnzy-v2.vercel.app
+      - key: LEARNZY_CORS_ORIGINS
+        sync: false
+      # Extended timeouts to accommodate Free-tier cold starts and Gemini AI responses
+      - key: GATEWAY_CONNECT_TIMEOUT_MS
+        value: "5000"
+      - key: GATEWAY_REQUEST_TIMEOUT_MS
+        value: "60000"
+
+  # ----------------------------------------------------------------------------
+  # 2. Identity & School Service (Auth, Schools, Terms, Presets, Users, Audit)
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: learnzy-identity
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerContext: ./backend
+    dockerfilePath: ./backend/identity-school-service/Dockerfile
+    healthCheckPath: /actuator/health
+    envVars:
+      - fromGroup: learnzy-shared-secrets
+      - key: LEARNZY_SYSADMIN_EMAIL
+        value: sysadmin@learnzy.local
+      - key: LEARNZY_SYSADMIN_USERNAME
+        value: sysadmin
+      - key: LEARNZY_SYSADMIN_PASSWORD
+        sync: false
+
+  # ----------------------------------------------------------------------------
+  # 3. Learning Service (Classrooms, Units, PDF Materials, Assignments, Chat)
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: learnzy-learning
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerContext: ./backend
+    dockerfilePath: ./backend/learning-service/Dockerfile
+    healthCheckPath: /actuator/health
+    envVars:
+      - fromGroup: learnzy-shared-secrets
+      - key: TUTOR_SERVICE_URL
+        value: https://learnzy-tutor.onrender.com
+      # Cloudflare R2 S3-compatible object storage (leave blank for ephemeral container disk)
+      - key: R2_ENDPOINT
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_REGION
+        value: auto
+
+  # ----------------------------------------------------------------------------
+  # 4. Tutor Service (Socratic AI Tutor, Hybrid RAG, Risk Engine, Oral Exam)
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: learnzy-tutor
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerContext: ./backend
+    dockerfilePath: ./backend/tutor-service/Dockerfile
+    healthCheckPath: /actuator/health
+    envVars:
+      - fromGroup: learnzy-shared-secrets
+      - key: LEARNING_SERVICE_URL
+        value: https://learnzy-learning.onrender.com
+      # Google Gemini API (leave blank to use deterministic Thai Socratic fallback)
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GEMINI_FALLBACK_MODEL
+        value: gemini-2.0-flash
