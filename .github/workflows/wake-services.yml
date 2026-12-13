@@ -1,0 +1,20 @@
+name: Wake Render Services (Pre-Demo)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake all 4 Render Free-Tier services in parallel
+        run: |
+          set -e
+          curl -sS -o /dev/null --max-time 65 "https://learnzy-gateway.onrender.com/api/health" &
+          curl -sS -o /dev/null --max-time 65 "https://learnzy-identity.onrender.com/actuator/health" &
+          curl -sS -o /dev/null --max-time 65 "https://learnzy-learning-mv55.onrender.com/actuator/health" &
+          curl -sS -o /dev/null --max-time 65 "https://learnzy-tutor.onrender.com/actuator/health" &
+          wait
+          echo "All wake requests finished. Aggregated status:"
+          curl -sS --max-time 20 "https://learnzy-gateway.onrender.com/api/health/services"
+          echo ""

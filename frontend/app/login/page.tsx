@@ -9,6 +9,8 @@ import {
   User,
 } from "lucide-react";
 import {
+  API_URL,
+  ApiClientError,
   authFetch,
   getStoredUser,
   getToken,
@@ -19,12 +21,25 @@ import { LearnZyMascotFull } from "@/components/LearnZyMascot";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import type { LoginResponse } from "@/lib/types";
 
+const RETRY_DELAY_MS = 3000;
+const MAX_COLD_START_RETRIES = 2;
+
+function isTransientColdStartError(err: unknown): boolean {
+  if (err instanceof ApiClientError) {
+    return err.status === 502 || err.status === 503 || err.status === 504;
+  }
+  return err instanceof TypeError;
+}
+
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [slowNotice, setSlowNotice] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const [serverStatus, setServerStatus] = useState<"warming" | "ready" | "degraded">("warming");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -38,6 +53,45 @@ function LoginForm() {
     if (presetUser) {
       setIdentifier(presetUser);
     }
+
+    // Pre-warm Render Free-Tier gateway and downstream services while user enters credentials
+    let active = true;
+    let retryTimer: number | undefined;
+
+    const wakeServices = async (allowRetry: boolean) => {
+      try {
+        const res = await fetch(`${API_URL}/health/services`, { cache: "no-store" });
+        if (!active) return;
+        if (res.ok) {
+          const data = (await res.json()) as { services?: { identity?: string } };
+          if (!active) return;
+          if (data?.services?.identity === "UP") {
+            setServerStatus("ready");
+            return;
+          }
+        }
+        if (allowRetry) {
+          retryTimer = window.setTimeout(() => void wakeServices(false), 4000);
+        } else {
+          setServerStatus("degraded");
+        }
+      } catch {
+        if (!active) return;
+        if (allowRetry) {
+          retryTimer = window.setTimeout(() => void wakeServices(false), 4000);
+        } else {
+          setServerStatus("degraded");
+        }
+      }
+    };
+
+    void wakeServices(true);
+    return () => {
+      active = false;
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+      }
+    };
   }, [router, searchParams]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -49,16 +103,37 @@ function LoginForm() {
     }
 
     setSubmitting(true);
+    setSlowNotice(false);
+    setRetryCount(0);
+    const slowTimer = window.setTimeout(() => setSlowNotice(true), 3500);
+
     try {
-      const res = await authFetch<LoginResponse>("/auth/login", {
-        method: "POST",
-        body: JSON.stringify({
-          identifier: identifier.trim(),
-          password,
-        }),
-      });
-      saveSession(res.token, res.user);
-      router.replace(roleHomePath(res.user.role));
+      let lastError: unknown;
+      for (let attempt = 0; attempt <= MAX_COLD_START_RETRIES; attempt++) {
+        if (attempt > 0) {
+          setRetryCount(attempt);
+          setSlowNotice(true);
+          await new Promise((resolve) => window.setTimeout(resolve, RETRY_DELAY_MS));
+        }
+        try {
+          const res = await authFetch<LoginResponse>("/auth/login", {
+            method: "POST",
+            body: JSON.stringify({
+              identifier: identifier.trim(),
+              password,
+            }),
+          });
+          saveSession(res.token, res.user);
+          router.replace(roleHomePath(res.user.role));
+          return;
+        } catch (err) {
+          lastError = err;
+          if (!isTransientColdStartError(err) || attempt === MAX_COLD_START_RETRIES) {
+            throw err;
+          }
+        }
+      }
+      throw lastError;
     } catch (err) {
       setError(
         err instanceof Error
@@ -66,7 +141,10 @@ function LoginForm() {
           : "ไม่สามารถเข้าสู่ระบบได้ กรุณาตรวจสอบข้อมูลอีกครั้ง"
       );
     } finally {
+      window.clearTimeout(slowTimer);
       setSubmitting(false);
+      setSlowNotice(false);
+      setRetryCount(0);
     }
   };
 
@@ -98,6 +176,25 @@ function LoginForm() {
               ครูและผู้ดูแลระบบใช้อีเมล
             </p>
           </div>
+        </div>
+
+        <div className="mt-2.5 flex items-center justify-center">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+              serverStatus === "ready"
+                ? "bg-emerald-50 text-emerald-700"
+                : "bg-amber-50 text-amber-800"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                serverStatus === "ready" ? "bg-emerald-500" : "animate-pulse bg-amber-500"
+              }`}
+            />
+            {serverStatus === "ready"
+              ? "เซิร์ฟเวอร์พร้อมใช้งาน"
+              : "กำลังปลุกเซิร์ฟเวอร์คลาวด์ (Free Tier)..."}
+          </span>
         </div>
 
         {error ? (
@@ -157,8 +254,18 @@ function LoginForm() {
             disabled={submitting}
             className="w-full rounded-xl bg-teal-600 px-4 py-3 text-sm font-semibold text-white shadow-sm shadow-teal-600/20 transition hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {submitting ? "กำลังตรวจสอบสิทธิ์..." : "เข้าสู่ระบบ"}
+            {submitting
+              ? retryCount > 0
+                ? `กำลังเชื่อมต่อใหม่ (${retryCount}/${MAX_COLD_START_RETRIES})...`
+                : "กำลังตรวจสอบสิทธิ์..."
+              : "เข้าสู่ระบบ"}
           </button>
+
+          {submitting && slowNotice ? (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-center text-[11px] text-amber-800">
+              กำลังปลุกเซิร์ฟเวอร์ครั้งแรก อาจใช้เวลา 20–50 วินาที กรุณารอสักครู่...
+            </p>
+          ) : null}
         </form>
 
         <p className="mt-6 text-center text-[11px] text-slate-400">

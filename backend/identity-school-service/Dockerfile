@@ -31,4 +31,4 @@ USER learnzy
 # Spring Boot binds ${PORT:${IDENTITY_PORT:8081}} so Render's injected PORT works seamlessly
 EXPOSE 8081
 
-ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-XX:TieredStopAtLevel=1", "-Dspring.jmx.enabled=false", "-jar", "/app/app.jar"]

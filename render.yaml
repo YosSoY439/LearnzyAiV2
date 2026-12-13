@@ -54,9 +54,9 @@ services:
         value: https://learnzy-ai-v2.vercel.app,http://localhost:3000
       # Extended timeouts to accommodate Free-tier cold starts and Gemini AI responses
       - key: GATEWAY_CONNECT_TIMEOUT_MS
-        value: "5000"
+        value: "15000"
       - key: GATEWAY_REQUEST_TIMEOUT_MS
-        value: "60000"
+        value: "90000"
 
   # ----------------------------------------------------------------------------
   # 2. Identity & School Service (Auth, Schools, Terms, Presets, Users, Audit)

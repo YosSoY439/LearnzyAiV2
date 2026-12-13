@@ -31,4 +31,4 @@ USER learnzy
 # Spring Boot binds ${PORT:${LEARNING_PORT:8082}} so Render's injected PORT works seamlessly
 EXPOSE 8082
 
-ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-XX:TieredStopAtLevel=1", "-Dspring.jmx.enabled=false", "-jar", "/app/app.jar"]
