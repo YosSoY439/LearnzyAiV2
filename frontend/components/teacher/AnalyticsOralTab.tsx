@@ -7,7 +7,10 @@ import {
   Award,
   BarChart3,
   Bot,
+  CheckCircle2,
+  Clock,
   FileQuestion,
+  HelpCircle,
   MessageSquare,
   Mic,
   Printer,
@@ -38,6 +41,25 @@ function riskBadgeClass(score: number) {
     return "bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200";
   }
   return "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200";
+}
+
+function formatActiveDuration(seconds?: number | null): string {
+  const total = Math.max(0, Math.floor(seconds ?? 0));
+  if (total === 0) return "0 นาที";
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  if (secs === 0) return `${mins} นาที`;
+  return `${mins} นาที ${secs} วิ`;
+}
+
+function topicProgressBadgeClass(pct: number) {
+  if (pct >= 80) {
+    return "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200";
+  }
+  if (pct >= 50) {
+    return "bg-teal-50 text-teal-700 ring-1 ring-inset ring-teal-200";
+  }
+  return "bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200";
 }
 
 export function AnalyticsOralTab() {
@@ -229,6 +251,15 @@ export function AnalyticsOralTab() {
     const list = analytics?.weakTopics ?? [];
     return Math.max(1, ...list.map((w) => w.wrongCount));
   }, [analytics?.weakTopics]);
+
+  const transcriptStudentRow = useMemo(() => {
+    if (!transcriptStudent) return null;
+    return (
+      (analytics?.students ?? []).find(
+        (s) => s.studentId === transcriptStudent.studentId
+      ) ?? null
+    );
+  }, [analytics?.students, transcriptStudent]);
 
   return (
     <div className="space-y-6">
@@ -476,10 +507,10 @@ export function AnalyticsOralTab() {
                   <thead className="bg-slate-50 font-semibold text-slate-600">
                     <tr>
                       <th className="px-3.5 py-2.5">นักเรียน</th>
-                      <th className="px-3.5 py-2.5">เลเวล / XP</th>
-                      <th className="px-3.5 py-2.5">ความแม่นยำ Quiz</th>
-                      <th className="px-3.5 py-2.5">ข้อความ</th>
-                      <th className="px-3.5 py-2.5">ความเสี่ยงสูงสุด & สัญญาณ</th>
+                      <th className="px-3.5 py-2.5">เลเวล / เวลาเรียน</th>
+                      <th className="px-3.5 py-2.5">Quiz & ความคืบหน้าหัวข้อ</th>
+                      <th className="px-3.5 py-2.5">พฤติกรรมการเรียน</th>
+                      <th className="px-3.5 py-2.5">ความเสี่ยง & สัญญาณ</th>
                       <th className="px-3.5 py-2.5 text-right">การตรวจสอบ</th>
                     </tr>
                   </thead>
@@ -492,10 +523,21 @@ export function AnalyticsOralTab() {
                             )
                           : null;
                       const reasons = reasonsByStudent.get(stu.studentId) ?? [];
+                      const activeSeconds = stu.activeSeconds ?? 0;
+                      const pasteCount = stu.pasteCount ?? 0;
+                      const editCount = stu.editCount ?? 0;
+                      const deleteCount = stu.deleteCount ?? 0;
+                      const tabSwitchCount = stu.tabSwitchCount ?? 0;
+                      const hintRequestCount = stu.hintRequestCount ?? 0;
+                      const cheatAlertCount = stu.cheatAlertCount ?? 0;
+                      const selfSolvedCount = stu.selfSolvedCount ?? 0;
+                      const topicEntries = Object.entries(
+                        stu.progressByTopic ?? {}
+                      );
                       return (
                         <tr
                           key={stu.studentId}
-                          className="hover:bg-slate-50/70"
+                          className="align-top hover:bg-slate-50/70"
                         >
                           <td className="px-3.5 py-3">
                             <p className="font-semibold text-slate-900">
@@ -504,27 +546,76 @@ export function AnalyticsOralTab() {
                             <p className="text-[11px] text-slate-500">
                               @{stu.studentUsername}
                             </p>
+                            <p className="mt-1 text-[10px] text-slate-500">
+                              ข้อความ:{" "}
+                              <strong className="font-mono text-slate-700">
+                                {stu.messageCount}
+                              </strong>
+                            </p>
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-3">
-                            <span className="rounded-full bg-teal-50 px-2 py-0.5 font-semibold text-teal-700">
-                              Lv.{stu.levelNo}
-                            </span>{" "}
-                            <span className="font-mono text-slate-600">
-                              {stu.xp} XP
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap px-3.5 py-3">
-                            {accuracy != null ? (
-                              <span>
-                                <strong>{accuracy}%</strong> (
-                                {stu.correctQuizzes}/{stu.totalQuizzes})
+                            <div>
+                              <span className="rounded-full bg-teal-50 px-2 py-0.5 font-semibold text-teal-700">
+                                Lv.{stu.levelNo}
+                              </span>{" "}
+                              <span className="font-mono text-slate-600">
+                                {stu.xp} XP
                               </span>
-                            ) : (
-                              <span className="text-slate-400">ยังไม่ได้ทำ</span>
-                            )}
+                            </div>
+                            <div className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                              <Clock className="h-3 w-3 text-teal-600" />
+                              {formatActiveDuration(activeSeconds)}
+                            </div>
                           </td>
-                          <td className="px-3.5 py-3 font-mono text-slate-700">
-                            {stu.messageCount}
+                          <td className="px-3.5 py-3">
+                            <div>
+                              {accuracy != null ? (
+                                <span>
+                                  <strong>{accuracy}%</strong> (
+                                  {stu.correctQuizzes}/{stu.totalQuizzes})
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">
+                                  ยังไม่ได้ทำ Quiz
+                                </span>
+                              )}
+                            </div>
+                            {topicEntries.length > 0 ? (
+                              <div className="mt-1.5 flex max-w-[230px] flex-wrap gap-1">
+                                {topicEntries.slice(0, 3).map(([topic, pct]) => (
+                                  <span
+                                    key={topic}
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${topicProgressBadgeClass(pct)}`}
+                                    title={`${topic}: ${pct}%`}
+                                  >
+                                    {topic}: {pct}%
+                                  </span>
+                                ))}
+                                {topicEntries.length > 3 ? (
+                                  <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                    +{topicEntries.length - 3}
+                                  </span>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </td>
+                          <td className="px-3.5 py-3">
+                            <div className="flex max-w-[220px] flex-wrap gap-1 text-[10px]">
+                              <span className="inline-flex items-center gap-0.5 rounded-md bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                                <CheckCircle2 className="h-2.5 w-2.5" />
+                                ทำเอง {selfSolvedCount}
+                              </span>
+                              <span className="inline-flex items-center gap-0.5 rounded-md bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-700 ring-1 ring-inset ring-sky-200">
+                                <HelpCircle className="h-2.5 w-2.5" />
+                                คำใบ้ {hintRequestCount}
+                              </span>
+                              <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
+                                แก้ {editCount}
+                              </span>
+                              <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
+                                ลบ {deleteCount}
+                              </span>
+                            </div>
                           </td>
                           <td className="px-3.5 py-3">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -538,6 +629,35 @@ export function AnalyticsOralTab() {
                                   เสี่ยงสูง {stu.highRiskTurns} ครั้ง
                                 </span>
                               ) : null}
+                            </div>
+                            <div className="mt-1.5 flex flex-wrap gap-1 text-[10px]">
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 font-medium ${
+                                  pasteCount > 0
+                                    ? "bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200"
+                                    : "bg-slate-100 text-slate-500"
+                                }`}
+                              >
+                                วาง {pasteCount}
+                              </span>
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 font-medium ${
+                                  tabSwitchCount > 0
+                                    ? "bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200"
+                                    : "bg-slate-100 text-slate-500"
+                                }`}
+                              >
+                                สลับแท็บ {tabSwitchCount}
+                              </span>
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 font-semibold ${
+                                  cheatAlertCount > 0
+                                    ? "bg-rose-100 text-rose-700 ring-1 ring-inset ring-rose-200"
+                                    : "bg-slate-100 text-slate-500"
+                                }`}
+                              >
+                                เตือนโกง {cheatAlertCount}
+                              </span>
                             </div>
                             {reasons.length > 0 ? (
                               <div className="mt-1 flex flex-wrap gap-1">
@@ -811,6 +931,110 @@ export function AnalyticsOralTab() {
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {transcriptStudentRow ? (
+              <div className="space-y-3 border-b border-slate-200 bg-slate-50/80 px-5 py-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] font-bold text-slate-700">
+                    สถิติการมีส่วนร่วมและพฤติกรรมการเรียนรู้
+                  </p>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${riskBadgeClass(transcriptStudentRow.maxRiskScore)}`}
+                  >
+                    ความเสี่ยงสูงสุด {transcriptStudentRow.maxRiskScore}/100
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+                    <p className="text-[10px] text-slate-500">เวลาใช้งาน</p>
+                    <p className="mt-0.5 text-xs font-bold text-teal-700">
+                      {formatActiveDuration(transcriptStudentRow.activeSeconds)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+                    <p className="text-[10px] text-slate-500">ทำเองได้</p>
+                    <p className="mt-0.5 font-mono text-xs font-bold text-emerald-700">
+                      {transcriptStudentRow.selfSolvedCount ?? 0} ครั้ง
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+                    <p className="text-[10px] text-slate-500">ขอคำใบ้</p>
+                    <p className="mt-0.5 font-mono text-xs font-bold text-sky-700">
+                      {transcriptStudentRow.hintRequestCount ?? 0} ครั้ง
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+                    <p className="text-[10px] text-slate-500">แก้ไข / ลบ</p>
+                    <p className="mt-0.5 font-mono text-xs font-bold text-slate-800">
+                      {transcriptStudentRow.editCount ?? 0} /{" "}
+                      {transcriptStudentRow.deleteCount ?? 0}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+                    <p className="text-[10px] text-slate-500">วางข้อความ</p>
+                    <p
+                      className={`mt-0.5 font-mono text-xs font-bold ${
+                        (transcriptStudentRow.pasteCount ?? 0) > 0
+                          ? "text-amber-700"
+                          : "text-slate-700"
+                      }`}
+                    >
+                      {transcriptStudentRow.pasteCount ?? 0} ครั้ง
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+                    <p className="text-[10px] text-slate-500">สลับแท็บ</p>
+                    <p
+                      className={`mt-0.5 font-mono text-xs font-bold ${
+                        (transcriptStudentRow.tabSwitchCount ?? 0) > 0
+                          ? "text-amber-700"
+                          : "text-slate-700"
+                      }`}
+                    >
+                      {transcriptStudentRow.tabSwitchCount ?? 0} ครั้ง
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+                    <p className="text-[10px] text-slate-500">แจ้งเตือนโกง</p>
+                    <p
+                      className={`mt-0.5 font-mono text-xs font-bold ${
+                        (transcriptStudentRow.cheatAlertCount ?? 0) > 0
+                          ? "text-rose-700"
+                          : "text-slate-700"
+                      }`}
+                    >
+                      {transcriptStudentRow.cheatAlertCount ?? 0} ครั้ง
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white px-2.5 py-2">
+                    <p className="text-[10px] text-slate-500">เลเวล / XP</p>
+                    <p className="mt-0.5 font-mono text-xs font-bold text-slate-800">
+                      Lv.{transcriptStudentRow.levelNo} · {transcriptStudentRow.xp}
+                    </p>
+                  </div>
+                </div>
+                {Object.keys(transcriptStudentRow.progressByTopic ?? {}).length >
+                0 ? (
+                  <div>
+                    <p className="mb-1.5 text-[10px] font-semibold text-slate-500">
+                      ความคืบหน้ารายหัวข้อ (Progress by Topic)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {Object.entries(
+                        transcriptStudentRow.progressByTopic ?? {}
+                      ).map(([topic, pct]) => (
+                        <span
+                          key={topic}
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${topicProgressBadgeClass(pct)}`}
+                        >
+                          {topic}: {pct}%
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/70 p-4">
               {transcriptQuery.isLoading ? (

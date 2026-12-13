@@ -26,7 +26,8 @@ public final class IdentityDtos {
             String gradeLevel,
             String interests,
             AccountStatus status,
-            Instant createdAt
+            Instant createdAt,
+            String avatarUrl
     ) {
         public static UserView from(UserAccount u, School school) {
             return new UserView(
@@ -43,7 +44,8 @@ public final class IdentityDtos {
                     u.getGradeLevel(),
                     u.getInterests(),
                     u.getStatus(),
-                    u.getCreatedAt()
+                    u.getCreatedAt(),
+                    u.getAvatarUrl()
             );
         }
     }
@@ -120,6 +122,8 @@ public final class IdentityDtos {
             String gradeLevel,
             String interests
     ) {}
+
+    public record UpdateAvatarRequest(String avatarUrl) {}
 
     public record ChangePasswordRequest(String currentPassword, String newPassword) {}
 

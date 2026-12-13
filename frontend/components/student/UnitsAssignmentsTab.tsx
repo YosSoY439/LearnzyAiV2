@@ -10,11 +10,13 @@ import {
   Download,
   Eye,
   FileText,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   Lock,
   MessageCircle,
   Paperclip,
+  QrCode,
   RefreshCw,
   Send,
   Trash2,
@@ -41,10 +43,55 @@ import type {
 } from "@/lib/learning-types";
 import type { TutorDeepLinkContext } from "@/lib/tutor-types";
 import type { AuthUser } from "@/lib/types";
+import {
+  ChatImageLightbox,
+  type LightboxImage,
+} from "@/components/ChatImageLightbox";
+import { QrScannerModal } from "@/components/QrScannerModal";
 import { useToast } from "@/components/Providers";
 import { EmptyState, Modal } from "@/components/ui";
 
 type ClassroomSubTab = "materials" | "assignments" | "chat";
+
+function isImageAsset(contentType?: string | null, fileName?: string | null): boolean {
+  if (contentType && contentType.toLowerCase().startsWith("image/")) return true;
+  if (fileName && /\.(png|jpe?g|webp|gif|bmp)$/i.test(fileName)) return true;
+  return false;
+}
+
+function ExtractionMethodBadge({ method }: { method?: string | null }) {
+  if (!method || method === "NONE") return null;
+  const upper = method.toUpperCase();
+  const styles: Record<string, { label: string; cls: string }> = {
+    PDF_TEXT: {
+      label: "PDF_TEXT",
+      cls: "bg-sky-50 text-sky-800 ring-sky-200",
+    },
+    GEMINI_OCR: {
+      label: "GEMINI_OCR",
+      cls: "bg-violet-50 text-violet-800 ring-violet-200",
+    },
+    IMAGE_OCR: {
+      label: "IMAGE_OCR",
+      cls: "bg-indigo-50 text-indigo-800 ring-indigo-200",
+    },
+    PLAIN_TEXT: {
+      label: "PLAIN_TEXT",
+      cls: "bg-slate-100 text-slate-700 ring-slate-200",
+    },
+  };
+  const cfg = styles[upper] ?? {
+    label: upper,
+    cls: "bg-slate-100 text-slate-700 ring-slate-200",
+  };
+  return (
+    <span
+      className={`inline-flex items-center rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ring-1 ring-inset ${cfg.cls}`}
+    >
+      {cfg.label}
+    </span>
+  );
+}
 
 function SubmissionStatusBadge({ status }: { status: SubmissionStatus }) {
   switch (status) {
@@ -80,9 +127,11 @@ function SubmissionStatusBadge({ status }: { status: SubmissionStatus }) {
 export function UnitsAssignmentsTab({
   user,
   onAskTutorAboutAssignment,
+  onClassroomsChanged,
 }: {
   user: AuthUser;
   onAskTutorAboutAssignment: (ctx: TutorDeepLinkContext) => void;
+  onClassroomsChanged?: () => void;
 }) {
   const { pushToast } = useToast();
 
@@ -90,6 +139,7 @@ export function UnitsAssignmentsTab({
   const [joinCode, setJoinCode] = useState("");
   const [prefilledFromUrl, setPrefilledFromUrl] = useState(false);
   const [joining, setJoining] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
   const [cancellingClassroomId, setCancellingClassroomId] = useState<
     number | null
   >(null);
@@ -114,13 +164,21 @@ export function UnitsAssignmentsTab({
   );
   const [loadingDetails, setLoadingDetails] = useState(false);
 
-  // Material preview modal
+  // Material preview modal & Lightbox for images
   const [previewMaterial, setPreviewMaterial] = useState<{
     material: MaterialView;
     blobUrl: string;
     contentType: string;
   } | null>(null);
   const [loadingPreviewId, setLoadingPreviewId] = useState<number | null>(null);
+  const [lightboxState, setLightboxState] = useState<{
+    image: LightboxImage;
+    downloadPath?: string;
+    downloadName?: string;
+  } | null>(null);
+  const [loadingAttachmentKey, setLoadingAttachmentKey] = useState<string | null>(
+    null
+  );
 
   // Material access request modal
   const [accessReqMaterial, setAccessReqMaterial] =
@@ -153,7 +211,7 @@ export function UnitsAssignmentsTab({
     }
   }, []);
 
-  // Revoke preview blob URL on cleanup
+  // Revoke preview & lightbox blob URLs on cleanup
   useEffect(() => {
     return () => {
       if (previewMaterial?.blobUrl) {
@@ -161,6 +219,21 @@ export function UnitsAssignmentsTab({
       }
     };
   }, [previewMaterial]);
+
+  useEffect(() => {
+    return () => {
+      if (lightboxState?.image.src.startsWith("blob:")) {
+        window.URL.revokeObjectURL(lightboxState.image.src);
+      }
+    };
+  }, [lightboxState]);
+
+  const closeLightbox = () => {
+    if (lightboxState?.image.src.startsWith("blob:")) {
+      window.URL.revokeObjectURL(lightboxState.image.src);
+    }
+    setLightboxState(null);
+  };
 
   const loadClassrooms = useCallback(async () => {
     setLoadingClassrooms(true);
@@ -260,10 +333,9 @@ export function UnitsAssignmentsTab({
     return m;
   }, [units]);
 
-  // Join classroom submit
-  const handleJoinClassroom = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = joinCode.trim().toUpperCase();
+  // Join classroom helper (used by both manual form submit and QR scanner auto-join)
+  const submitJoinCode = async (rawCode: string) => {
+    const cleaned = rawCode.trim().toUpperCase();
     if (cleaned.length < 4) {
       pushToast("กรุณากรอกรหัสเข้าร่วมห้องเรียนให้ถูกต้อง", "error");
       return;
@@ -290,6 +362,7 @@ export function UnitsAssignmentsTab({
         "success"
       );
       await loadClassrooms();
+      onClassroomsChanged?.();
       if (res.status === "APPROVED") {
         setSelectedClassroomId(res.classroomId);
       }
@@ -301,6 +374,19 @@ export function UnitsAssignmentsTab({
     } finally {
       setJoining(false);
     }
+  };
+
+  // Join classroom submit
+  const handleJoinClassroom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitJoinCode(joinCode);
+  };
+
+  const handleQrDetected = (code: string) => {
+    const cleaned = code.trim().toUpperCase();
+    setQrOpen(false);
+    setJoinCode(cleaned);
+    void submitJoinCode(cleaned);
   };
 
   const handleCancelJoinRequest = async (classroomId: number) => {
@@ -321,18 +407,34 @@ export function UnitsAssignmentsTab({
     }
   };
 
-  // Material inline view & download
+  // Material inline view & Lightbox for images
   const handlePreviewMaterial = async (material: MaterialView) => {
     setLoadingPreviewId(material.id);
     try {
       const { blob, contentType } = await authFetchBlob(
         `/learning/materials/${material.id}/download?inline=true`
       );
-      if (previewMaterial?.blobUrl) {
-        window.URL.revokeObjectURL(previewMaterial.blobUrl);
-      }
       const blobUrl = window.URL.createObjectURL(blob);
-      setPreviewMaterial({ material, blobUrl, contentType });
+      if (isImageAsset(contentType || material.contentType, material.fileName)) {
+        if (lightboxState?.image.src.startsWith("blob:")) {
+          window.URL.revokeObjectURL(lightboxState.image.src);
+        }
+        setLightboxState({
+          image: {
+            src: blobUrl,
+            name: material.title || material.fileName,
+          },
+          downloadPath: material.canDownload
+            ? `/learning/materials/${material.id}/download`
+            : undefined,
+          downloadName: material.fileName,
+        });
+      } else {
+        if (previewMaterial?.blobUrl) {
+          window.URL.revokeObjectURL(previewMaterial.blobUrl);
+        }
+        setPreviewMaterial({ material, blobUrl, contentType });
+      }
     } catch (err) {
       pushToast(
         err instanceof Error ? err.message : "ไม่สามารถเปิดอ่านเอกสารได้",
@@ -340,6 +442,33 @@ export function UnitsAssignmentsTab({
       );
     } finally {
       setLoadingPreviewId(null);
+    }
+  };
+
+  const handleOpenImageAttachment = async (
+    key: string,
+    path: string,
+    fileName: string
+  ) => {
+    setLoadingAttachmentKey(key);
+    try {
+      const { blob } = await authFetchBlob(path);
+      const blobUrl = window.URL.createObjectURL(blob);
+      if (lightboxState?.image.src.startsWith("blob:")) {
+        window.URL.revokeObjectURL(lightboxState.image.src);
+      }
+      setLightboxState({
+        image: { src: blobUrl, name: fileName },
+        downloadPath: path,
+        downloadName: fileName,
+      });
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "ไม่สามารถเปิดดูรูปภาพได้",
+        "error"
+      );
+    } finally {
+      setLoadingAttachmentKey(null);
     }
   };
 
@@ -554,8 +683,17 @@ export function UnitsAssignmentsTab({
               }
               maxLength={8}
               placeholder="เช่น AB12CD"
-              className="w-44 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-center font-mono text-sm font-bold tracking-widest text-slate-900 uppercase outline-none focus:border-teal-500 focus:bg-white"
+              className="w-40 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-center font-mono text-sm font-bold tracking-widest text-slate-900 uppercase outline-none focus:border-teal-500 focus:bg-white sm:w-44"
             />
+            <button
+              type="button"
+              onClick={() => setQrOpen(true)}
+              disabled={joining}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+            >
+              <QrCode className="h-4 w-4 text-teal-600" />
+              สแกน QR
+            </button>
             <button
               type="submit"
               disabled={joining || !joinCode.trim()}
@@ -757,10 +895,17 @@ export function UnitsAssignmentsTab({
                                 >
                                   <div className="min-w-0 flex-1 space-y-1">
                                     <div className="flex flex-wrap items-center gap-2">
-                                      <FileText className="h-4 w-4 shrink-0 text-teal-600" />
+                                      {isImageAsset(m.contentType, m.fileName) ? (
+                                        <ImageIcon className="h-4 w-4 shrink-0 text-teal-600" />
+                                      ) : (
+                                        <FileText className="h-4 w-4 shrink-0 text-teal-600" />
+                                      )}
                                       <span className="truncate text-sm font-semibold text-slate-900">
                                         {m.title}
                                       </span>
+                                      <ExtractionMethodBadge
+                                        method={m.extractionMethod}
+                                      />
                                       {!m.canRead ? (
                                         <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-200">
                                           <Lock className="h-3 w-3" />
@@ -935,26 +1080,52 @@ export function UnitsAssignmentsTab({
                                 ) : null}
 
                                 {sub.hasFile && sub.id ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void authDownload(
-                                        `/learning/submissions/${sub.id}/file`,
-                                        sub.fileName || "submission-file"
-                                      ).catch((err) =>
-                                        pushToast(
-                                          err instanceof Error
-                                            ? err.message
-                                            : "ดาวน์โหลดไฟล์ไม่สำเร็จ",
-                                          "error"
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {isImageAsset(
+                                      sub.fileContentType,
+                                      sub.fileName
+                                    ) ? (
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          loadingAttachmentKey === `sub-${sub.id}`
+                                        }
+                                        onClick={() =>
+                                          void handleOpenImageAttachment(
+                                            `sub-${sub.id}`,
+                                            `/learning/submissions/${sub.id}/file`,
+                                            sub.fileName || "submission-image"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+                                      >
+                                        <ImageIcon className="h-3.5 w-3.5" />
+                                        {loadingAttachmentKey === `sub-${sub.id}`
+                                          ? "กำลังเปิดรูป..."
+                                          : "ดูรูปภาพที่ส่ง"}
+                                      </button>
+                                    ) : null}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void authDownload(
+                                          `/learning/submissions/${sub.id}/file`,
+                                          sub.fileName || "submission-file"
+                                        ).catch((err) =>
+                                          pushToast(
+                                            err instanceof Error
+                                              ? err.message
+                                              : "ดาวน์โหลดไฟล์ไม่สำเร็จ",
+                                            "error"
+                                          )
                                         )
-                                      )
-                                    }
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-50"
-                                  >
-                                    <Paperclip className="h-3.5 w-3.5" />
-                                    {sub.fileName || "ไฟล์ที่แนบไว้"}
-                                  </button>
+                                      }
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-50"
+                                    >
+                                      <Paperclip className="h-3.5 w-3.5" />
+                                      {sub.fileName || "ไฟล์ที่แนบไว้"}
+                                    </button>
+                                  </div>
                                 ) : null}
 
                                 {sub.teacherFeedback ? (
@@ -1052,30 +1223,60 @@ export function UnitsAssignmentsTab({
                                   </p>
                                 ) : null}
                                 {msg.hasAttachment ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void authDownload(
-                                        `/learning/messages/${msg.id}/attachment`,
-                                        msg.attachmentName || "attachment"
-                                      ).catch((err) =>
-                                        pushToast(
-                                          err instanceof Error
-                                            ? err.message
-                                            : "ดาวน์โหลดไฟล์แนบไม่สำเร็จ",
-                                          "error"
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {isImageAsset(
+                                      msg.attachmentContentType,
+                                      msg.attachmentName
+                                    ) ? (
+                                      <button
+                                        type="button"
+                                        disabled={
+                                          loadingAttachmentKey === `msg-${msg.id}`
+                                        }
+                                        onClick={() =>
+                                          void handleOpenImageAttachment(
+                                            `msg-${msg.id}`,
+                                            `/learning/messages/${msg.id}/attachment`,
+                                            msg.attachmentName || "attachment"
+                                          )
+                                        }
+                                        className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-50 ${
+                                          isMe
+                                            ? "bg-white/20 text-white hover:bg-white/30"
+                                            : "bg-teal-50 text-teal-800 hover:bg-teal-100"
+                                        }`}
+                                      >
+                                        <ImageIcon className="h-3.5 w-3.5" />
+                                        {loadingAttachmentKey === `msg-${msg.id}`
+                                          ? "กำลังเปิด..."
+                                          : "ดูรูปภาพ"}
+                                      </button>
+                                    ) : null}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void authDownload(
+                                          `/learning/messages/${msg.id}/attachment`,
+                                          msg.attachmentName || "attachment"
+                                        ).catch((err) =>
+                                          pushToast(
+                                            err instanceof Error
+                                              ? err.message
+                                              : "ดาวน์โหลดไฟล์แนบไม่สำเร็จ",
+                                            "error"
+                                          )
                                         )
-                                      )
-                                    }
-                                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ${
-                                      isMe
-                                        ? "bg-teal-700/80 text-white hover:bg-teal-700"
-                                        : "bg-slate-100 text-teal-800 hover:bg-slate-200"
-                                    }`}
-                                  >
-                                    <Download className="h-3.5 w-3.5" />
-                                    {msg.attachmentName || "ดาวน์โหลดไฟล์แนบ"}
-                                  </button>
+                                      }
+                                      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ${
+                                        isMe
+                                          ? "bg-teal-700/80 text-white hover:bg-teal-700"
+                                          : "bg-slate-100 text-teal-800 hover:bg-slate-200"
+                                      }`}
+                                    >
+                                      <Download className="h-3.5 w-3.5" />
+                                      {msg.attachmentName || "ดาวน์โหลดไฟล์แนบ"}
+                                    </button>
+                                  </div>
                                 ) : null}
                               </div>
                             </div>
@@ -1320,6 +1521,36 @@ export function UnitsAssignmentsTab({
           </form>
         ) : null}
       </Modal>
+
+      {/* QR Code Scanner Modal */}
+      {qrOpen ? (
+        <QrScannerModal
+          onDetected={handleQrDetected}
+          onClose={() => setQrOpen(false)}
+        />
+      ) : null}
+
+      {/* Image Lightbox for Materials & Attachments */}
+      <ChatImageLightbox
+        image={lightboxState?.image ?? null}
+        onClose={closeLightbox}
+        onDownload={
+          lightboxState?.downloadPath
+            ? () =>
+                void authDownload(
+                  lightboxState.downloadPath!,
+                  lightboxState.downloadName || "image"
+                ).catch((err) =>
+                  pushToast(
+                    err instanceof Error
+                      ? err.message
+                      : "ดาวน์โหลดรูปภาพไม่สำเร็จ",
+                    "error"
+                  )
+                )
+            : undefined
+        }
+      />
     </div>
   );
 }

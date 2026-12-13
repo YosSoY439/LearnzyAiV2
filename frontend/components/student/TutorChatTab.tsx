@@ -2,33 +2,56 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   Award,
   BookOpen,
+  BookOpenText,
   Bot,
   CheckCircle2,
   Circle,
   Flame,
+  GraduationCap,
+  Heart,
   ImagePlus,
   ListChecks,
   Loader2,
   MessageSquarePlus,
   Mic,
   MicOff,
+  RotateCw,
   Send,
   ShieldAlert,
   Sparkles,
   Swords,
   Trash2,
   Trophy,
+  User as UserIcon,
   X,
 } from "lucide-react";
-import { authFetch, formatDateTimeTh } from "@/lib/api";
+import { authFetch, authStreamSse, formatDateTimeTh } from "@/lib/api";
+import {
+  inferBackdropSubject,
+  setBackdropSubject,
+  triggerStudyCelebration,
+} from "@/lib/backdropEvents";
+import {
+  getPersonaAsset,
+  PERSONA_PRESETS,
+  type PersonaPreset,
+} from "@/lib/personas";
+import {
+  playBossHitSound,
+  playBossWinFanfare,
+  playWrongTone,
+} from "@/lib/studySounds";
 import type {
   AssignmentView,
   ClassroomView,
   UnitView,
 } from "@/lib/learning-types";
 import type {
+  ActionType,
+  ActivityHeartbeatRequest,
   BossBattleAnswerResponse,
   BossBattleView,
   ChatMessageView,
@@ -36,12 +59,18 @@ import type {
   ChatResponse,
   ChatSessionView,
   QuizAnswerResponse,
+  StudentActivityView,
   StudentGoalView,
   StudentProgressView,
   TutorActionType,
   TutorDeepLinkContext,
 } from "@/lib/tutor-types";
 import type { AuthUser } from "@/lib/types";
+import {
+  ChatImageLightbox,
+  type LightboxImage,
+} from "@/components/ChatImageLightbox";
+import { LearnZyMascotAvatar } from "@/components/LearnZyMascot";
 import { useToast } from "@/components/Providers";
 import { EmptyState, Modal } from "@/components/ui";
 import {
@@ -83,16 +112,80 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 
 const OPTION_LETTERS = ["ก", "ข", "ค", "ง", "จ"];
 
+function resolveClassroomPersona(classroom: ClassroomView | null): {
+  preset: PersonaPreset | null;
+  asset: string | null;
+} {
+  if (!classroom) return { preset: null, asset: null };
+  const candidates = [classroom.teachingStyle, classroom.personaName];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const direct = getPersonaAsset(raw);
+    if (direct) {
+      const key = raw.trim().toLowerCase();
+      return {
+        preset: PERSONA_PRESETS.find((p) => p.key === key) ?? null,
+        asset: direct,
+      };
+    }
+    const lower = raw.toLowerCase();
+    const matched = PERSONA_PRESETS.find(
+      (p) =>
+        lower.includes(p.key) ||
+        lower.includes(p.label.toLowerCase()) ||
+        (p.key === "calm" && /ใจเย็น|อบอุ่น|อ่อนโยน/.test(lower)) ||
+        (p.key === "experimenter" && /ทดลอง|วิทย์/.test(lower)) ||
+        (p.key === "explorer" && /สำรวจ|ตั้งคำถาม/.test(lower)) ||
+        (p.key === "gamer" && /เกม|ด่าน|ภารกิจ/.test(lower)) ||
+        (p.key === "logic" && /ตรรกะ|เหตุผล|ระบบ/.test(lower)) ||
+        (p.key === "mentor" && /รุ่นพี่|พี่เลี้ยง/.test(lower)) ||
+        (p.key === "positive" && /พลังบวก|กำลังใจ/.test(lower)) ||
+        (p.key === "storyteller" && /เล่าเรื่อง|นิทาน/.test(lower))
+    );
+    if (matched) {
+      return { preset: matched, asset: matched.asset };
+    }
+  }
+  return { preset: null, asset: null };
+}
+
+interface FailedTurn {
+  payload: ChatRequest;
+  imagePreview: string | null;
+  errorMessage: string;
+}
+
 export function TutorChatTab({
   user,
   deepLinkContext,
   onClearDeepLink,
   onGoToUnits,
+  externalClassroomId,
+  onClassroomChange,
+  storyMode: controlledStoryMode,
+  onStoryModeChange,
+  onProgressChange,
+  onActivityChange,
+  onSessionsCountChange,
+  newChatTrigger = 0,
+  bossBattleTrigger = 0,
 }: {
   user: AuthUser;
   deepLinkContext?: TutorDeepLinkContext | null;
   onClearDeepLink?: () => void;
   onGoToUnits?: () => void;
+  externalClassroomId?: number | null;
+  onClassroomChange?: (
+    classroomId: number | null,
+    classrooms: ClassroomView[]
+  ) => void;
+  storyMode?: boolean;
+  onStoryModeChange?: (enabled: boolean) => void;
+  onProgressChange?: (progress: StudentProgressView | null) => void;
+  onActivityChange?: (activity: StudentActivityView | null) => void;
+  onSessionsCountChange?: (count: number) => void;
+  newChatTrigger?: number;
+  bossBattleTrigger?: number;
 }) {
   const { pushToast } = useToast();
 
@@ -100,7 +193,7 @@ export function TutorChatTab({
   const [classrooms, setClassrooms] = useState<ClassroomView[]>([]);
   const [loadingClassrooms, setLoadingClassrooms] = useState(true);
   const [selectedClassroomId, setSelectedClassroomId] = useState<number | null>(
-    null
+    externalClassroomId ?? null
   );
   const [units, setUnits] = useState<UnitView[]>([]);
   const [assignments, setAssignments] = useState<AssignmentView[]>([]);
@@ -112,7 +205,7 @@ export function TutorChatTab({
     string | null
   >(null);
 
-  // Gamification & sessions
+  // Gamification, Activity & sessions
   const [progress, setProgress] = useState<StudentProgressView | null>(null);
   const [sessions, setSessions] = useState<ChatSessionView[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
@@ -120,19 +213,39 @@ export function TutorChatTab({
   const [messages, setMessages] = useState<ChatMessageView[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
 
-  // Composer state
+  // Story mode state (synced with controlled prop when provided)
+  const [internalStoryMode, setInternalStoryMode] = useState(false);
+  const [togglingStoryMode, setTogglingStoryMode] = useState(false);
+  const storyMode =
+    controlledStoryMode !== undefined ? controlledStoryMode : internalStoryMode;
+
+  const setStoryModeState = useCallback(
+    (next: boolean) => {
+      setInternalStoryMode(next);
+      onStoryModeChange?.(next);
+    },
+    [onStoryModeChange]
+  );
+
+  // Composer & Streaming state
   const [input, setInput] = useState("");
   const [selectedAction, setSelectedAction] = useState<TutorActionType | null>(
     null
   );
   const [sending, setSending] = useState(false);
+  const [streamingContent, setStreamingContent] = useState<string | null>(null);
   const [turnWarning, setTurnWarning] = useState<string | null>(null);
+  const [failedTurn, setFailedTurn] = useState<FailedTurn | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
-  // Image attachment state
+  // Image attachment & Lightbox state
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imageBase64, setImageBase64] = useState<string | null>(null);
   const [imageMimeType, setImageMimeType] = useState<string | null>(null);
   const [imageName, setImageName] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(
+    null
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -146,7 +259,7 @@ export function TutorChatTab({
   );
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
 
-  // Non-intrusive behavior telemetry refs
+  // Per-turn behavior telemetry refs (for ChatRequest)
   const turnStartRef = useRef<number | null>(null);
   const pastedThisTurnRef = useRef(false);
   const pastedCharsRef = useRef(0);
@@ -154,6 +267,15 @@ export function TutorChatTab({
   const tabSwitchCountRef = useRef(0);
   const awaySecondsRef = useRef(0);
   const hiddenAtRef = useRef<number | null>(null);
+
+  // 30s Activity Heartbeat delta refs (for POST /tutor/activity/heartbeat)
+  const hbActiveSecondsRef = useRef(0);
+  const hbPasteRef = useRef(0);
+  const hbEditRef = useRef(0);
+  const hbDeleteRef = useRef(0);
+  const hbTabSwitchRef = useRef(0);
+  const selectedClassroomIdRef = useRef<number | null>(selectedClassroomId);
+  selectedClassroomIdRef.current = selectedClassroomId;
 
   // Boss Battle Modal state
   const [bossOpen, setBossOpen] = useState(false);
@@ -180,6 +302,24 @@ export function TutorChatTab({
   );
   deepLinkRef.current = deepLinkContext;
 
+  // Sync external classroom selector from Left Sidebar
+  useEffect(() => {
+    if (
+      externalClassroomId !== undefined &&
+      externalClassroomId !== null &&
+      externalClassroomId !== selectedClassroomId
+    ) {
+      setSelectedClassroomId(externalClassroomId);
+      setSelectedUnitId(null);
+      setSelectedAssignmentId(null);
+      setAssignmentBannerTitle(null);
+      setActiveSessionId(null);
+      setMessages([]);
+      setTurnWarning(null);
+      setFailedTurn(null);
+    }
+  }, [externalClassroomId, selectedClassroomId]);
+
   const resetTelemetry = useCallback(() => {
     turnStartRef.current = null;
     pastedThisTurnRef.current = false;
@@ -190,13 +330,108 @@ export function TutorChatTab({
     hiddenAtRef.current = null;
   }, []);
 
-  // Detect Web Speech API capabilities
+  // Refresh live StudentActivityView
+  const refreshActivity = useCallback(
+    async (classroomId: number) => {
+      try {
+        const act = await authFetch<StudentActivityView>(
+          `/tutor/activity/me?classroomId=${classroomId}`
+        );
+        onActivityChange?.(act);
+      } catch {
+        // non-blocking telemetry read
+      }
+    },
+    [onActivityChange]
+  );
+
+  // Flush heartbeat deltas to POST /tutor/activity/heartbeat
+  const flushHeartbeat = useCallback(
+    async (classroomId: number | null) => {
+      if (!classroomId) return;
+      const activeSecondsDelta = hbActiveSecondsRef.current;
+      const pasteDelta = hbPasteRef.current;
+      const editDelta = hbEditRef.current;
+      const deleteDelta = hbDeleteRef.current;
+      const tabSwitchDelta = hbTabSwitchRef.current;
+
+      if (
+        activeSecondsDelta === 0 &&
+        pasteDelta === 0 &&
+        editDelta === 0 &&
+        deleteDelta === 0 &&
+        tabSwitchDelta === 0
+      ) {
+        return;
+      }
+
+      hbActiveSecondsRef.current = 0;
+      hbPasteRef.current = 0;
+      hbEditRef.current = 0;
+      hbDeleteRef.current = 0;
+      hbTabSwitchRef.current = 0;
+
+      const req: ActivityHeartbeatRequest = {
+        classroomId,
+        studentName: user.displayName,
+        activeSecondsDelta,
+        pasteDelta,
+        editDelta,
+        deleteDelta,
+        tabSwitchDelta,
+      };
+
+      try {
+        const updated = await authFetch<StudentActivityView>(
+          "/tutor/activity/heartbeat",
+          {
+            method: "POST",
+            body: JSON.stringify(req),
+          }
+        );
+        onActivityChange?.(updated);
+      } catch {
+        // Re-accumulate on transient error so telemetry isn't lost
+        hbActiveSecondsRef.current += activeSecondsDelta;
+        hbPasteRef.current += pasteDelta;
+        hbEditRef.current += editDelta;
+        hbDeleteRef.current += deleteDelta;
+        hbTabSwitchRef.current += tabSwitchDelta;
+      }
+    },
+    [onActivityChange, user.displayName]
+  );
+
+  // Accumulate activeSeconds when tab visible + send heartbeat every 30s
+  useEffect(() => {
+    if (!selectedClassroomId) return;
+    const cid = selectedClassroomId;
+
+    const secTimer = window.setInterval(() => {
+      if (!document.hidden) {
+        hbActiveSecondsRef.current += 1;
+      }
+    }, 1000);
+
+    const hbTimer = window.setInterval(() => {
+      void flushHeartbeat(cid);
+    }, 30_000);
+
+    return () => {
+      window.clearInterval(secTimer);
+      window.clearInterval(hbTimer);
+      void flushHeartbeat(cid);
+    };
+  }, [selectedClassroomId, flushHeartbeat]);
+
+  // Detect Web Speech API capabilities + cleanup on unmount
   useEffect(() => {
     setSttSupported(getSpeechRecognitionCtor() !== null);
     setTtsSupported(
       typeof window !== "undefined" && "speechSynthesis" in window
     );
     return () => {
+      streamAbortRef.current?.abort();
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
@@ -210,12 +445,13 @@ export function TutorChatTab({
     };
   }, []);
 
-  // Track visibilitychange for non-intrusive telemetry
+  // Track visibilitychange for turn telemetry AND heartbeat tabSwitchDelta
   useEffect(() => {
     const handleVisibility = () => {
       if (document.hidden) {
         hiddenAtRef.current = Date.now();
         tabSwitchCountRef.current += 1;
+        hbTabSwitchRef.current += 1;
       } else if (hiddenAtRef.current !== null) {
         const deltaSec = Math.max(
           0,
@@ -239,11 +475,16 @@ export function TutorChatTab({
       setClassrooms(approved);
       setSelectedClassroomId((prev) => {
         const dlCid = deepLinkRef.current?.classroomId;
+        let nextId: number | null;
         if (dlCid && approved.some((c) => c.id === dlCid)) {
-          return dlCid;
+          nextId = dlCid;
+        } else if (prev && approved.some((c) => c.id === prev)) {
+          nextId = prev;
+        } else {
+          nextId = approved[0]?.id ?? null;
         }
-        if (prev && approved.some((c) => c.id === prev)) return prev;
-        return approved[0]?.id ?? null;
+        onClassroomChange?.(nextId, approved);
+        return nextId;
       });
     } catch (err) {
       pushToast(
@@ -253,7 +494,7 @@ export function TutorChatTab({
     } finally {
       setLoadingClassrooms(false);
     }
-  }, [pushToast]);
+  }, [onClassroomChange, pushToast]);
 
   useEffect(() => {
     void loadClassrooms();
@@ -269,6 +510,7 @@ export function TutorChatTab({
     setActiveSessionId(null);
     setMessages([]);
     setTurnWarning(null);
+    setFailedTurn(null);
     if (deepLinkContext.initialPrompt) {
       setInput(deepLinkContext.initialPrompt);
     } else if (deepLinkContext.assignmentTitle) {
@@ -279,7 +521,7 @@ export function TutorChatTab({
     window.setTimeout(() => textareaRef.current?.focus(), 100);
   }, [deepLinkContext]);
 
-  // Load classroom-scoped units, assignments, progress, sessions, goals
+  // Load classroom-scoped units, assignments, progress, sessions, goals, and initial activity
   const loadClassroomData = useCallback(
     async (classroomId: number) => {
       setLoadingSessions(true);
@@ -303,14 +545,24 @@ export function TutorChatTab({
         setUnits(unitList);
         setAssignments(assignList);
         setProgress(prog);
+        onProgressChange?.(prog);
         setSessions(sessList);
+        onSessionsCountChange?.(sessList.length);
         setGoals(goalList);
+
+        // Fetch initial activity telemetry for live progress bar
+        void refreshActivity(classroomId);
 
         // Auto-select latest session only if not arriving with a deep link
         if (!deepLinkRef.current && sessList.length > 0) {
-          setActiveSessionId((prev) =>
-            prev && sessList.some((s) => s.id === prev) ? prev : sessList[0].id
-          );
+          setActiveSessionId((prev) => {
+            const target =
+              prev && sessList.some((s) => s.id === prev)
+                ? sessList.find((s) => s.id === prev) ?? sessList[0]
+                : sessList[0];
+            setStoryModeState(Boolean(target.storyMode));
+            return target.id;
+          });
         } else if (sessList.length === 0) {
           setActiveSessionId(null);
           setMessages([]);
@@ -324,7 +576,13 @@ export function TutorChatTab({
         setLoadingSessions(false);
       }
     },
-    [pushToast]
+    [
+      onProgressChange,
+      onSessionsCountChange,
+      pushToast,
+      refreshActivity,
+      setStoryModeState,
+    ]
   );
 
   useEffect(() => {
@@ -362,32 +620,124 @@ export function TutorChatTab({
     };
   }, [activeSessionId, pushToast]);
 
-  // Auto-scroll to bottom when messages update
+  // Auto-scroll to bottom when messages or streaming chunk updates
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, sending]);
+  }, [messages.length, sending, streamingContent]);
 
   const selectedClassroom = useMemo(
     () => classrooms.find((c) => c.id === selectedClassroomId) ?? null,
     [classrooms, selectedClassroomId]
   );
 
-  const latestFollowUps = useMemo(() => {
+  // Sync StudyBackdrop subject whenever selectedClassroom changes
+  useEffect(() => {
+    const rawSubject = selectedClassroom?.subject ?? null;
+    // Trigger StudyBackdrop subject theme (inferBackdropSubject validates subject category)
+    void inferBackdropSubject(rawSubject);
+    setBackdropSubject(rawSubject);
+  }, [selectedClassroom?.subject]);
+
+  const { preset: classroomPersonaPreset, asset: personaAvatarAsset } = useMemo(
+    () => resolveClassroomPersona(selectedClassroom),
+    [selectedClassroom]
+  );
+
+  const latestAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (
-        m.role.toUpperCase() === "ASSISTANT" &&
-        m.followUpPrompts &&
-        m.followUpPrompts.length > 0
-      ) {
-        return m.followUpPrompts;
+      if (messages[i].role.toUpperCase() === "ASSISTANT") {
+        return messages[i].id;
       }
     }
-    return [];
+    return null;
   }, [messages]);
 
-  const handleNewChat = async () => {
+  const handleToggleStoryMode = useCallback(
+    async (explicitNext?: boolean) => {
+      const next = explicitNext !== undefined ? explicitNext : !storyMode;
+      setStoryModeState(next);
+
+      if (activeSessionId) {
+        setTogglingStoryMode(true);
+        try {
+          const updated = await authFetch<ChatSessionView>(
+            `/tutor/sessions/${activeSessionId}/story-mode`,
+            {
+              method: "PUT",
+              body: JSON.stringify({ storyMode: next }),
+            }
+          );
+          setSessions((prev) =>
+            prev.map((s) => (s.id === updated.id ? updated : s))
+          );
+          pushToast(
+            next
+              ? "เปิด Story Mode แล้ว! พี่ LZ จะเล่าเนื้อหาเป็นเรื่องราวน่าติดตาม"
+              : "ปิด Story Mode แล้ว กลับสู่โหมดติวชวนคิดปกติ",
+            "info"
+          );
+        } catch (err) {
+          setStoryModeState(!next);
+          pushToast(
+            err instanceof Error ? err.message : "เปลี่ยน Story Mode ไม่สำเร็จ",
+            "error"
+          );
+        } finally {
+          setTogglingStoryMode(false);
+        }
+      } else {
+        pushToast(
+          next
+            ? "เปิด Story Mode สำหรับแชตถัดไปเรียบร้อยแล้ว"
+            : "ปิด Story Mode แล้ว",
+          "info"
+        );
+      }
+    },
+    [activeSessionId, pushToast, setStoryModeState, storyMode]
+  );
+
+  // Sync controlledStoryMode changes from sidebar into active session backend
+  const prevControlledStoryRef = useRef<boolean | undefined>(
+    controlledStoryMode
+  );
+  useEffect(() => {
+    if (
+      controlledStoryMode !== undefined &&
+      prevControlledStoryRef.current !== undefined &&
+      controlledStoryMode !== prevControlledStoryRef.current
+    ) {
+      prevControlledStoryRef.current = controlledStoryMode;
+      const activeSess = sessions.find((s) => s.id === activeSessionId);
+      if (
+        activeSessionId &&
+        activeSess &&
+        Boolean(activeSess.storyMode) !== controlledStoryMode
+      ) {
+        void authFetch<ChatSessionView>(
+          `/tutor/sessions/${activeSessionId}/story-mode`,
+          {
+            method: "PUT",
+            body: JSON.stringify({ storyMode: controlledStoryMode }),
+          }
+        )
+          .then((updated) => {
+            setSessions((prev) =>
+              prev.map((s) => (s.id === updated.id ? updated : s))
+            );
+          })
+          .catch(() => {
+            // keep UI state responsive
+          });
+      }
+    } else {
+      prevControlledStoryRef.current = controlledStoryMode;
+    }
+  }, [controlledStoryMode, activeSessionId, sessions]);
+
+  const handleNewChat = useCallback(async () => {
     if (!selectedClassroomId) return;
+    streamAbortRef.current?.abort();
     try {
       const created = await authFetch<ChatSessionView>("/tutor/sessions", {
         method: "POST",
@@ -400,12 +750,19 @@ export function TutorChatTab({
             : "บทสนทนาติวพี่ LZ ใหม่",
           mode: "SOCRATIC",
           studentName: user.displayName,
+          storyMode,
         }),
       });
-      setSessions((prev) => [created, ...prev]);
+      setSessions((prev) => {
+        const next = [created, ...prev];
+        onSessionsCountChange?.(next.length);
+        return next;
+      });
       setActiveSessionId(created.id);
       setMessages([]);
       setTurnWarning(null);
+      setFailedTurn(null);
+      setStreamingContent(null);
       resetTelemetry();
       textareaRef.current?.focus();
     } catch (err) {
@@ -414,15 +771,70 @@ export function TutorChatTab({
         "error"
       );
     }
-  };
+  }, [
+    assignmentBannerTitle,
+    onSessionsCountChange,
+    pushToast,
+    resetTelemetry,
+    selectedAssignmentId,
+    selectedClassroomId,
+    selectedUnitId,
+    storyMode,
+    user.displayName,
+  ]);
+
+  // Listen for sidebar triggers
+  const lastNewChatTriggerRef = useRef(newChatTrigger);
+  useEffect(() => {
+    if (newChatTrigger > lastNewChatTriggerRef.current) {
+      lastNewChatTriggerRef.current = newChatTrigger;
+      void handleNewChat();
+    }
+  }, [newChatTrigger, handleNewChat]);
+
+  const openBossBattleModal = useCallback(async () => {
+    if (!selectedClassroomId) return;
+    setBossOpen(true);
+    setActiveBattle(null);
+    setLastBossFeedback(null);
+    setLoadingBossHistory(true);
+    try {
+      const history = await authFetch<BossBattleView[]>(
+        `/tutor/boss-battle/history?classroomId=${selectedClassroomId}`
+      );
+      setBossHistory(history);
+      const ongoing = history.find((b) => !b.completed);
+      if (ongoing) {
+        setActiveBattle(ongoing);
+      }
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "โหลดประวัติ Boss Battle ไม่สำเร็จ",
+        "error"
+      );
+    } finally {
+      setLoadingBossHistory(false);
+    }
+  }, [pushToast, selectedClassroomId]);
+
+  const lastBossTriggerRef = useRef(bossBattleTrigger);
+  useEffect(() => {
+    if (bossBattleTrigger > lastBossTriggerRef.current) {
+      lastBossTriggerRef.current = bossBattleTrigger;
+      void openBossBattleModal();
+    }
+  }, [bossBattleTrigger, openBossBattleModal]);
 
   const handleDeleteSession = async (sessionId: number) => {
     try {
       await authFetch(`/tutor/sessions/${sessionId}`, { method: "DELETE" });
       setSessions((prev) => {
         const next = prev.filter((s) => s.id !== sessionId);
+        onSessionsCountChange?.(next.length);
         if (activeSessionId === sessionId) {
-          setActiveSessionId(next[0]?.id ?? null);
+          const fallback = next[0] ?? null;
+          setActiveSessionId(fallback?.id ?? null);
+          setStoryModeState(Boolean(fallback?.storyMode));
           if (next.length === 0) setMessages([]);
         }
         return next;
@@ -468,9 +880,218 @@ export function TutorChatTab({
     setImageName(null);
   };
 
+  const applyChatResponse = useCallback(
+    (res: ChatResponse, tempUserId: number, fallbackImgDataUrl: string | null) => {
+      setActiveSessionId(res.session.id);
+      setStoryModeState(Boolean(res.session.storyMode));
+      setSessions((prev) => {
+        const exists = prev.some((s) => s.id === res.session.id);
+        const next = exists
+          ? [res.session, ...prev.filter((s) => s.id !== res.session.id)]
+          : [res.session, ...prev];
+        onSessionsCountChange?.(next.length);
+        return next;
+      });
+
+      const hydratedUser: ChatMessageView = {
+        ...res.userMessage,
+        imageDataUrl: res.userMessage.imageDataUrl ?? fallbackImgDataUrl,
+      };
+
+      setMessages((prev) => {
+        const withoutTemp = prev.filter(
+          (m) => m.id !== tempUserId && m.id !== res.userMessage.id
+        );
+        return [...withoutTemp, hydratedUser, res.assistantMessage];
+      });
+
+      setProgress(res.progress);
+      onProgressChange?.(res.progress);
+      if (res.warning) {
+        setTurnWarning(res.warning);
+      }
+      if (res.session.classroomId) {
+        void refreshActivity(res.session.classroomId);
+      }
+    },
+    [
+      onProgressChange,
+      onSessionsCountChange,
+      refreshActivity,
+      setStoryModeState,
+    ]
+  );
+
+  const executeChatTurn = useCallback(
+    async (
+      payload: ChatRequest,
+      attachedPreview: string | null,
+      clearComposerOnSuccess: boolean
+    ) => {
+      if (sending) return;
+      const tempUserId = -Date.now();
+      const optimisticUserMsg: ChatMessageView = {
+        id: tempUserId,
+        schoolId: user.schoolId ?? 0,
+        sessionId: payload.sessionId ?? 0,
+        classroomId: payload.classroomId ?? selectedClassroomId ?? 0,
+        studentId: user.id,
+        role: "USER",
+        content: payload.message,
+        quickQuiz: null,
+        followUpPrompts: [],
+        citations: [],
+        weakTopic: null,
+        imageName: payload.imageName ?? null,
+        imageDataUrl: attachedPreview,
+        riskScore: 0,
+        riskLevel: "LOW",
+        riskReasons: [],
+        feedback: null,
+        quizAnswered: false,
+        quizCorrect: null,
+        createdAt: new Date().toISOString(),
+      };
+
+      setSending(true);
+      setTurnWarning(null);
+      setFailedTurn(null);
+      setStreamingContent("");
+      setMessages((prev) => [...prev, optimisticUserMsg]);
+
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
+
+      let receivedDone = false;
+      let streamFailed: Error | null = null;
+
+      try {
+        await authStreamSse(
+          "/tutor/chat/stream",
+          payload,
+          {
+            onMeta: (rawMeta) => {
+              if (!rawMeta || typeof rawMeta !== "object") return;
+              const meta = rawMeta as {
+                session?: ChatSessionView;
+                userMessage?: ChatMessageView;
+                warning?: string | null;
+              };
+              if (meta.session) {
+                setActiveSessionId(meta.session.id);
+                setStoryModeState(Boolean(meta.session.storyMode));
+                setSessions((prev) => {
+                  const exists = prev.some((s) => s.id === meta.session!.id);
+                  const next = exists
+                    ? [
+                        meta.session!,
+                        ...prev.filter((s) => s.id !== meta.session!.id),
+                      ]
+                    : [meta.session!, ...prev];
+                  onSessionsCountChange?.(next.length);
+                  return next;
+                });
+              }
+              if (meta.userMessage) {
+                const hydrated: ChatMessageView = {
+                  ...meta.userMessage,
+                  imageDataUrl:
+                    meta.userMessage.imageDataUrl ?? attachedPreview,
+                };
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === tempUserId ? hydrated : m))
+                );
+              }
+              if (meta.warning) {
+                setTurnWarning(meta.warning);
+              }
+            },
+            onChunk: (delta) => {
+              setStreamingContent((prev) => (prev ?? "") + delta);
+            },
+            onDone: (rawDone) => {
+              receivedDone = true;
+              setStreamingContent(null);
+              const res = rawDone as ChatResponse;
+              if (res && res.session && res.assistantMessage) {
+                applyChatResponse(res, tempUserId, attachedPreview);
+              }
+            },
+            onError: (err) => {
+              streamFailed = err;
+            },
+          },
+          controller.signal
+        );
+
+        // Graceful fallback to non-streaming /tutor/chat if stream failed before done
+        if (!receivedDone) {
+          if (controller.signal.aborted) {
+            setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+            setStreamingContent(null);
+            return;
+          }
+          setStreamingContent(null);
+          const fallbackRes = await authFetch<ChatResponse>("/tutor/chat", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          applyChatResponse(fallbackRes, tempUserId, attachedPreview);
+        }
+
+        if (clearComposerOnSuccess) {
+          setInput("");
+          setSelectedAction(null);
+          clearImage();
+        }
+        resetTelemetry();
+        if (deepLinkRef.current) {
+          onClearDeepLink?.();
+        }
+      } catch (err) {
+        if (controller.signal.aborted) {
+          setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+          setStreamingContent(null);
+          return;
+        }
+        setStreamingContent(null);
+        setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+        const errMsg =
+          err instanceof Error
+            ? err.message
+            : streamFailed
+              ? (streamFailed as Error).message
+              : "ไม่สามารถส่งข้อความถึงพี่ LZ ได้ กรุณาลองใหม่อีกครั้ง";
+        setFailedTurn({
+          payload,
+          imagePreview: attachedPreview,
+          errorMessage: errMsg,
+        });
+        pushToast(errMsg, "error");
+      } finally {
+        setSending(false);
+        if (streamAbortRef.current === controller) {
+          streamAbortRef.current = null;
+        }
+      }
+    },
+    [
+      applyChatResponse,
+      onClearDeepLink,
+      onSessionsCountChange,
+      pushToast,
+      resetTelemetry,
+      selectedClassroomId,
+      sending,
+      setStoryModeState,
+      user.id,
+      user.schoolId,
+    ]
+  );
+
   const sendMessage = async (
     overrideText?: string,
-    overrideAction?: TutorActionType | null
+    overrideAction?: ActionType | null
   ) => {
     if (!selectedClassroomId || sending) return;
     const text = (overrideText ?? input).trim();
@@ -489,7 +1110,7 @@ export function TutorChatTab({
       unitId: selectedUnitId,
       assignmentId: selectedAssignmentId,
       message: text,
-      actionType: actionToSend ?? undefined,
+      actionType: actionToSend ?? "NORMAL",
       studentInterests: user.interests || undefined,
       studentName: user.displayName,
       imageBase64: imageBase64 ?? undefined,
@@ -501,50 +1122,25 @@ export function TutorChatTab({
       turnDurationSeconds: durationSec,
       turnTabSwitchCount: tabSwitchCountRef.current,
       turnAwaySeconds: awaySecondsRef.current,
+      storyMode,
     };
 
-    setSending(true);
-    setTurnWarning(null);
-    try {
-      const res = await authFetch<ChatResponse>("/tutor/chat", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-
-      setActiveSessionId(res.session.id);
-      setSessions((prev) => {
-        const exists = prev.some((s) => s.id === res.session.id);
-        if (exists) {
-          return [
-            res.session,
-            ...prev.filter((s) => s.id !== res.session.id),
-          ];
-        }
-        return [res.session, ...prev];
-      });
-      setMessages((prev) => [...prev, res.userMessage, res.assistantMessage]);
-      setProgress(res.progress);
-      if (res.warning) {
-        setTurnWarning(res.warning);
-      }
-      setInput("");
-      setSelectedAction(null);
-      clearImage();
-      resetTelemetry();
-      if (deepLinkContext) {
-        onClearDeepLink?.();
-      }
-    } catch (err) {
-      pushToast(
-        err instanceof Error ? err.message : "ไม่สามารถส่งข้อความถึงพี่ LZ ได้",
-        "error"
-      );
-    } finally {
-      setSending(false);
-    }
+    const previewSnapshot = imagePreview;
+    await executeChatTurn(payload, previewSnapshot, overrideText === undefined);
   };
 
-  const handleQuickAction = (action: TutorActionType) => {
+  const handleRetryFailedTurn = async () => {
+    if (!failedTurn || sending) return;
+    const retryPayload: ChatRequest = {
+      ...failedTurn.payload,
+      sessionId: activeSessionId ?? failedTurn.payload.sessionId,
+      storyMode,
+    };
+    const preview = failedTurn.imagePreview;
+    await executeChatTurn(retryPayload, preview, false);
+  };
+
+  const handleQuickAction = (action: ActionType) => {
     if (input.trim()) {
       setSelectedAction((prev) => (prev === action ? null : action));
       return;
@@ -596,8 +1192,11 @@ export function TutorChatTab({
       if (transcript.trim()) {
         if (!turnStartRef.current) turnStartRef.current = Date.now();
         editCountRef.current += 1;
+        hbEditRef.current += 1;
         setInput((prev) =>
-          prev.trim() ? `${prev.trim()} ${transcript.trim()}` : transcript.trim()
+          prev.trim()
+            ? `${prev.trim()} ${transcript.trim()}`
+            : transcript.trim()
         );
       }
     };
@@ -655,34 +1254,22 @@ export function TutorChatTab({
       )
     );
     setProgress(res.progress);
-  };
-
-  // Boss Battle handlers
-  const openBossBattleModal = async () => {
-    if (!selectedClassroomId) return;
-    setBossOpen(true);
-    setActiveBattle(null);
-    setLastBossFeedback(null);
-    setLoadingBossHistory(true);
-    try {
-      const history = await authFetch<BossBattleView[]>(
-        `/tutor/boss-battle/history?classroomId=${selectedClassroomId}`
-      );
-      setBossHistory(history);
-      const ongoing = history.find((b) => !b.completed);
-      if (ongoing) {
-        setActiveBattle(ongoing);
-      }
-    } catch (err) {
-      pushToast(
-        err instanceof Error ? err.message : "โหลดประวัติ Boss Battle ไม่สำเร็จ",
-        "error"
-      );
-    } finally {
-      setLoadingBossHistory(false);
+    onProgressChange?.(res.progress);
+    if (selectedClassroomId) {
+      void refreshActivity(selectedClassroomId);
     }
   };
 
+  const handleDownloadLightboxImage = (img: LightboxImage) => {
+    const a = document.createElement("a");
+    a.href = img.src;
+    a.download = img.name || "learnzy-image.png";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  // Boss Battle handlers (with sound FX + confetti celebration)
   const handleStartBossBattle = async () => {
     if (!selectedClassroomId || startingBoss) return;
     setStartingBoss(true);
@@ -728,9 +1315,21 @@ export function TutorChatTab({
       setLastBossFeedback(res);
       setActiveBattle(res.battle);
       setProgress(res.progress);
+      onProgressChange?.(res.progress);
       setBossHistory((prev) =>
         prev.map((b) => (b.id === res.battle.id ? res.battle : b))
       );
+
+      if (res.completed && res.won) {
+        playBossWinFanfare();
+        triggerStudyCelebration("big");
+      } else if (res.correct) {
+        playBossHitSound();
+        triggerStudyCelebration("small");
+      } else {
+        playWrongTone();
+      }
+
       if (res.completed) {
         pushToast(
           res.won
@@ -738,6 +1337,9 @@ export function TutorChatTab({
             : `จบรอบท้าดวลบอสแล้ว ได้รับ +${res.xpEarned} XP ลองใหม่ได้เสมอ`,
           res.won ? "success" : "info"
         );
+        if (selectedClassroomId) {
+          void refreshActivity(selectedClassroomId);
+        }
       }
     } catch (err) {
       pushToast(
@@ -862,7 +1464,7 @@ export function TutorChatTab({
       <div className="space-y-4">
         <EmptyState
           title="ยังไม่มีห้องเรียนที่ได้รับการอนุมัติ"
-          description="กรุณาเข้าร่วมห้องเรียนด้วยรหัส 6 หลักในแท็บ 'หน่วยเรียนและงานส่ง' ก่อนเริ่มใช้งานห้องติวพี่ LZ"
+          description="กรุณาเข้าร่วมห้องเรียนด้วยรหัส 6 หลัก หรือสแกน QR ในแท็บ 'หน่วยเรียนและงานส่ง' ก่อนเริ่มใช้งานห้องติวพี่ LZ"
           icon={<Bot className="h-6 w-6 text-teal-600" />}
         />
         {onGoToUnits ? (
@@ -883,13 +1485,43 @@ export function TutorChatTab({
 
   const xpIntoLevel = progress ? progress.xp % 100 : 0;
   const completedGoalsCount = goals.filter((g) => g.completed).length;
+  const studentInterestList = (user.interests || "")
+    .split(/[,،、\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+
+  const streamingMessageView: ChatMessageView | null =
+    streamingContent !== null
+      ? {
+          id: -999999,
+          schoolId: user.schoolId ?? 0,
+          sessionId: activeSessionId ?? 0,
+          classroomId: selectedClassroomId ?? 0,
+          studentId: user.id,
+          role: "ASSISTANT",
+          content: streamingContent || "พี่ LZ กำลังเรียบเรียงคำอธิบายชวนคิด...",
+          quickQuiz: null,
+          followUpPrompts: [],
+          citations: [],
+          weakTopic: null,
+          imageName: null,
+          riskScore: 0,
+          riskLevel: "LOW",
+          riskReasons: [],
+          feedback: null,
+          quizAnswered: false,
+          quizCorrect: null,
+          createdAt: new Date().toISOString(),
+        }
+      : null;
 
   return (
     <div className="space-y-4">
-      {/* Top Bar: Classroom selector + XP/Level/Combo pill + Boss Battle & Goals */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+      {/* Top Bar: Classroom / Unit / Assignment + Story Mode + XP + Boss Battle & Goals */}
+      <div className="cosmo-card rounded-2xl p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="text-xs font-semibold text-slate-600">
               ห้องเรียน:
             </label>
@@ -898,11 +1530,13 @@ export function TutorChatTab({
               onChange={(e) => {
                 const nextId = Number(e.target.value);
                 setSelectedClassroomId(nextId);
+                onClassroomChange?.(nextId, classrooms);
                 setSelectedUnitId(null);
                 setSelectedAssignmentId(null);
                 setAssignmentBannerTitle(null);
                 setActiveSessionId(null);
                 setMessages([]);
+                setFailedTurn(null);
                 onClearDeepLink?.();
               }}
               className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-900 outline-none focus:border-teal-500"
@@ -956,7 +1590,7 @@ export function TutorChatTab({
             ) : null}
           </div>
 
-          {/* Gamification Pill + Study Tools */}
+          {/* Gamification Pill + Story Mode + Study Tools */}
           <div className="flex flex-wrap items-center gap-2">
             {progress ? (
               <div className="flex items-center gap-2.5 rounded-xl border border-teal-200/80 bg-teal-50/70 px-3 py-1.5 text-xs">
@@ -965,7 +1599,7 @@ export function TutorChatTab({
                   <span>Lv.{progress.levelNo}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <div className="h-1.5 w-16 overflow-hidden rounded-full bg-teal-200/70">
+                  <div className="h-1.5 w-14 overflow-hidden rounded-full bg-teal-200/70">
                     <div
                       className="h-full rounded-full bg-teal-600 transition-all"
                       style={{ width: `${xpIntoLevel}%` }}
@@ -976,13 +1610,39 @@ export function TutorChatTab({
                   </span>
                 </div>
                 {progress.combo > 0 ? (
-                  <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
-                    <Flame className="h-3 w-3 text-amber-600" />
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-amber-950 shadow-xs">
+                    <Flame className="h-3 w-3" />
                     {progress.combo}x
                   </span>
                 ) : null}
               </div>
             ) : null}
+
+            {/* Story Mode Toggle */}
+            <button
+              type="button"
+              disabled={togglingStoryMode}
+              onClick={() => void handleToggleStoryMode()}
+              aria-pressed={storyMode}
+              title="สลับโหมดเล่าเรื่อง (Story Mode)"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition disabled:opacity-50 ${
+                storyMode
+                  ? "border-violet-300 bg-violet-100 text-violet-900 ring-1 ring-violet-300"
+                  : "border-slate-200 bg-white text-slate-700 hover:border-violet-300 hover:bg-violet-50/60"
+              }`}
+            >
+              <BookOpenText className="h-4 w-4 text-violet-600" />
+              <span>Story Mode</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  storyMode
+                    ? "bg-violet-600 text-white"
+                    : "bg-slate-100 text-slate-500"
+                }`}
+              >
+                {storyMode ? "ON" : "OFF"}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -1000,7 +1660,7 @@ export function TutorChatTab({
 
             <button
               type="button"
-              onClick={openBossBattleModal}
+              onClick={() => void openBossBattleModal()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-amber-600"
             >
               <Swords className="h-4 w-4" />
@@ -1045,17 +1705,17 @@ export function TutorChatTab({
         ) : null}
       </div>
 
-      {/* Main Split Layout: Sessions Sidebar + Chat Workspace */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Session Sidebar */}
-        <aside className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs lg:col-span-3">
+      {/* Main Split Layout: Sessions List + Chat Workspace */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        {/* Session History Panel */}
+        <aside className="cosmo-card rounded-2xl p-3.5 xl:col-span-3">
           <div className="flex items-center justify-between gap-2 pb-3">
             <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
-              บทสนทนาของฉัน
+              บทสนทนาของฉัน ({sessions.length})
             </h3>
             <button
               type="button"
-              onClick={handleNewChat}
+              onClick={() => void handleNewChat()}
               className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-700"
             >
               <MessageSquarePlus className="h-3.5 w-3.5" />
@@ -1072,7 +1732,7 @@ export function TutorChatTab({
               ยังไม่มีประวัติแชตในห้องนี้ พิมพ์คำถามด้านขวาเพื่อเริ่มต้นได้เลย
             </div>
           ) : (
-            <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-1 lg:max-h-[560px]">
+            <div className="max-h-[280px] space-y-1.5 overflow-y-auto pr-1 xl:max-h-[580px]">
               {sessions.map((s) => {
                 const isActive = s.id === activeSessionId;
                 return (
@@ -1088,17 +1748,26 @@ export function TutorChatTab({
                       type="button"
                       onClick={() => {
                         setActiveSessionId(s.id);
+                        setStoryModeState(Boolean(s.storyMode));
                         setTurnWarning(null);
+                        setFailedTurn(null);
                       }}
                       className="min-w-0 flex-1 text-left"
                     >
-                      <p
-                        className={`truncate text-xs font-semibold ${
-                          isActive ? "text-teal-900" : "text-slate-800"
-                        }`}
-                      >
-                        {s.title}
-                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <p
+                          className={`truncate text-xs font-semibold ${
+                            isActive ? "text-teal-900" : "text-slate-800"
+                          }`}
+                        >
+                          {s.title}
+                        </p>
+                        {s.storyMode ? (
+                          <span className="shrink-0 rounded-full bg-violet-100 px-1.5 py-0.5 text-[9px] font-bold text-violet-800">
+                            Story
+                          </span>
+                        ) : null}
+                      </div>
                       <p className="mt-0.5 text-[10px] text-slate-500">
                         {s.turnCount} รอบ · {formatDateTimeTh(s.updatedAt)}
                       </p>
@@ -1119,7 +1788,7 @@ export function TutorChatTab({
         </aside>
 
         {/* Chat Area */}
-        <section className="flex min-h-[560px] flex-col rounded-2xl border border-slate-200 bg-white shadow-xs lg:col-span-9">
+        <section className="flex min-h-[580px] flex-col rounded-2xl border border-slate-200 bg-white shadow-xs xl:col-span-9">
           {/* Messages Scroll Area */}
           <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
             {loadingMessages ? (
@@ -1127,22 +1796,88 @@ export function TutorChatTab({
                 <Loader2 className="mr-2 h-4 w-4 animate-spin text-teal-600" />
                 กำลังโหลดบทสนทนา...
               </div>
-            ) : messages.length === 0 ? (
-              <div className="flex h-full min-h-[320px] flex-col items-center justify-center text-center">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-teal-50 text-teal-600 ring-1 ring-teal-200">
-                  <Bot className="h-7 w-7" />
+            ) : messages.length === 0 && streamingMessageView === null ? (
+              /* V1 Welcome Greeting Card */
+              <div className="animate-card-rise mx-auto flex max-w-2xl flex-col items-center justify-center py-6 text-center">
+                <div className="relative">
+                  {personaAvatarAsset ? (
+                    <div className="animate-mascot-float flex h-24 w-24 items-center justify-center overflow-hidden rounded-3xl border-2 border-teal-200 bg-teal-50/70 p-2 shadow-sm">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={personaAvatarAsset}
+                        alt={
+                          selectedClassroom?.personaName ||
+                          classroomPersonaPreset?.label ||
+                          "พี่ LZ"
+                        }
+                        className="h-full w-full object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <LearnZyMascotAvatar
+                      size={88}
+                      className="animate-mascot-float rounded-3xl"
+                    />
+                  )}
+                  {storyMode ? (
+                    <span className="absolute -right-2 -bottom-1 inline-flex items-center gap-1 rounded-full bg-violet-600 px-2.5 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                      <BookOpenText className="h-3 w-3" />
+                      Story Mode
+                    </span>
+                  ) : null}
                 </div>
-                <h3 className="mt-4 text-base font-bold text-slate-900">
-                  สวัสดี {user.displayName}! พร้อมชวนคิดกับพี่ LZ แล้ว
+
+                <h3 className="mt-4 text-lg font-extrabold text-slate-900">
+                  สวัสดี {user.displayName}! พร้อมชวนคิดกับ
+                  {selectedClassroom?.personaName
+                    ? ` ${selectedClassroom.personaName}`
+                    : "พี่ LZ"}{" "}
+                  แล้ว
                 </h3>
-                <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-500">
-                  ถามคำถาม แนบรูปโจทย์ หรือเลือกโหมดฝึกคิดด้านล่างได้เลย
-                  พี่ LZ จะช่วยไกด์ทีละขั้นและเชื่อมโยงกับชีทเรียนของครู
-                  {user.interests
-                    ? ` (พร้อมเปรียบเทียบกับความสนใจ: ${user.interests})`
-                    : ""}
+
+                <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-slate-500">
+                  {classroomPersonaPreset
+                    ? classroomPersonaPreset.description
+                    : "ถามคำถาม แนบรูปโจทย์ หรือเลือกโหมดฝึกคิดด้านล่างได้เลย พี่ LZ จะช่วยไกด์ทีละขั้นและเชื่อมโยงกับชีทเรียนของคุณครู"}
                 </p>
-                <div className="mt-5 flex flex-wrap justify-center gap-2">
+
+                {/* Colorful Context Pills: Student, Subject, Grade, Teacher, Interests */}
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800 ring-1 ring-inset ring-teal-200">
+                    <UserIcon className="h-3.5 w-3.5 text-teal-600" />
+                    {user.displayName}
+                  </span>
+                  {selectedClassroom?.subject ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-3 py-1 text-xs font-semibold text-sky-800 ring-1 ring-inset ring-sky-200">
+                      <BookOpen className="h-3.5 w-3.5 text-sky-600" />
+                      วิชา{selectedClassroom.subject}
+                    </span>
+                  ) : null}
+                  {selectedClassroom?.gradeLevel || user.gradeLevel ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 ring-1 ring-inset ring-amber-200">
+                      <GraduationCap className="h-3.5 w-3.5 text-amber-600" />
+                      {selectedClassroom?.gradeLevel || user.gradeLevel}
+                    </span>
+                  ) : null}
+                  {selectedClassroom?.teacherName ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-800 ring-1 ring-inset ring-indigo-200">
+                      <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                      ครู{selectedClassroom.teacherName}
+                    </span>
+                  ) : null}
+                  {studentInterestList.map((interest) => (
+                    <span
+                      key={interest}
+                      className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 ring-1 ring-inset ring-rose-200"
+                    >
+                      <Heart className="h-3 w-3 text-rose-500" />
+                      {interest}
+                    </span>
+                  ))}
+                </div>
+
+                {/* Starter Prompts */}
+                <div className="mt-6 flex flex-wrap justify-center gap-2">
                   {[
                     "ช่วยสรุปหลักการสำคัญของบทเรียนนี้แบบเข้าใจง่ายหน่อย",
                     "อยากลองทำโจทย์ฝึกคิดทีละขั้น",
@@ -1151,8 +1886,9 @@ export function TutorChatTab({
                     <button
                       key={prompt}
                       type="button"
+                      disabled={sending}
                       onClick={() => void sendMessage(prompt)}
-                      className="rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800"
+                      className="cosmo-action-chip rounded-full px-3.5 py-1.5 text-xs font-medium disabled:opacity-50"
                     >
                       {prompt}
                     </button>
@@ -1165,14 +1901,34 @@ export function TutorChatTab({
                   <SocraticMessage
                     key={msg.id}
                     message={msg}
+                    isLatestAssistant={
+                      streamingMessageView === null &&
+                      msg.id === latestAssistantId
+                    }
+                    disabled={sending}
+                    personaAvatarAsset={personaAvatarAsset}
+                    personaName={selectedClassroom?.personaName}
                     onFeedbackUpdated={handleFeedbackUpdated}
                     onQuizAnswered={handleQuizAnswered}
+                    onScaffoldAction={(action, prompt) =>
+                      void sendMessage(prompt, action)
+                    }
+                    onFollowUpClick={(prompt) => void sendMessage(prompt)}
+                    onOpenImage={(img) => setLightboxImage(img)}
                     ttsSupported={ttsSupported}
                     isSpeaking={speakingMessageId === msg.id}
                     onToggleSpeak={handleToggleSpeak}
                   />
                 ))}
-                {sending ? (
+
+                {streamingMessageView ? (
+                  <SocraticMessage
+                    message={streamingMessageView}
+                    isStreaming
+                    personaAvatarAsset={personaAvatarAsset}
+                    personaName={selectedClassroom?.personaName}
+                  />
+                ) : sending ? (
                   <div className="flex justify-start">
                     <div className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
                       <Loader2 className="h-4 w-4 animate-spin text-teal-600" />
@@ -1180,6 +1936,41 @@ export function TutorChatTab({
                     </div>
                   </div>
                 ) : null}
+
+                {/* Retry Banner on Failed Turn */}
+                {failedTurn ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                      <div>
+                        <p className="font-bold">ส่งข้อความไม่สำเร็จ</p>
+                        <p className="mt-0.5 text-rose-800">
+                          {failedTurn.errorMessage}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={sending}
+                        onClick={() => void handleRetryFailedTurn()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        <RotateCw className="h-3.5 w-3.5" />
+                        ลองส่งอีกครั้ง (Retry)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFailedTurn(null)}
+                        className="rounded-lg p-1 text-rose-600 hover:bg-rose-100"
+                        aria-label="ปิดการแจ้งเตือน"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 <div ref={chatEndRef} />
               </>
             )}
@@ -1204,26 +1995,6 @@ export function TutorChatTab({
 
           {/* Composer Footer */}
           <div className="border-t border-slate-100 bg-slate-50/70 p-3.5 sm:p-4">
-            {/* Follow-up Prompts from Latest AI Turn */}
-            {latestFollowUps.length > 0 ? (
-              <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-slate-400">
-                  ชวนถามต่อ:
-                </span>
-                {latestFollowUps.map((prompt, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    disabled={sending}
-                    onClick={() => void sendMessage(prompt)}
-                    className="rounded-full border border-teal-200 bg-white px-3 py-1 text-[11px] font-medium text-teal-800 transition hover:bg-teal-50 disabled:opacity-50"
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
             {/* Quick Action Chips */}
             <div className="mb-2.5 flex flex-wrap items-center gap-2">
               {(
@@ -1240,7 +2011,7 @@ export function TutorChatTab({
                     action: "ASK_QUESTION" as const,
                     label: "ถามคำถาม",
                   },
-                ] satisfies { action: TutorActionType; label: string }[]
+                ] satisfies { action: ActionType; label: string }[]
               ).map((chip) => {
                 const active = selectedAction === chip.action;
                 return (
@@ -1261,20 +2032,30 @@ export function TutorChatTab({
               })}
             </div>
 
-            {/* Image Attachment Preview */}
+            {/* Image Attachment Preview (clickable for Lightbox) */}
             {imagePreview && imageName ? (
               <div className="mb-2.5 inline-flex items-center gap-2.5 rounded-xl border border-teal-200 bg-white p-2 pr-3">
-                <img
-                  src={imagePreview}
-                  alt={imageName}
-                  className="h-12 w-12 rounded-lg object-cover ring-1 ring-slate-200"
-                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLightboxImage({ src: imagePreview, name: imageName })
+                  }
+                  title="คลิกเพื่อดูรูปขนาดเต็ม"
+                  className="overflow-hidden rounded-lg ring-1 ring-slate-200"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={imagePreview}
+                    alt={imageName}
+                    className="h-12 w-12 object-cover"
+                  />
+                </button>
                 <div className="min-w-0">
                   <p className="max-w-[200px] truncate text-xs font-semibold text-slate-800">
                     {imageName}
                   </p>
                   <p className="text-[10px] text-teal-700">
-                    แนบรูปโจทย์พร้อมส่งแล้ว
+                    แนบรูปโจทย์พร้อมส่งแล้ว (คลิกที่รูปเพื่อขยาย)
                   </p>
                 </div>
                 <button
@@ -1347,6 +2128,7 @@ export function TutorChatTab({
                     turnStartRef.current = Date.now();
                   }
                   editCountRef.current += 1;
+                  hbEditRef.current += 1;
                   setInput(e.target.value);
                 }}
                 onPaste={(e) => {
@@ -1354,9 +2136,13 @@ export function TutorChatTab({
                   if (pasted) {
                     pastedThisTurnRef.current = true;
                     pastedCharsRef.current += pasted.length;
+                    hbPasteRef.current += 1;
                   }
                 }}
                 onKeyDown={(e) => {
+                  if (e.key === "Backspace" || e.key === "Delete") {
+                    hbDeleteRef.current += 1;
+                  }
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     void sendMessage();
@@ -1386,6 +2172,13 @@ export function TutorChatTab({
           </div>
         </section>
       </div>
+
+      {/* Chat Image Lightbox */}
+      <ChatImageLightbox
+        image={lightboxImage}
+        onClose={() => setLightboxImage(null)}
+        onDownload={handleDownloadLightboxImage}
+      />
 
       {/* Boss Battle Modal */}
       <Modal

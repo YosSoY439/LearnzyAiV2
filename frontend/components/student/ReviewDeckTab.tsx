@@ -14,6 +14,8 @@ import {
   Trophy,
 } from "lucide-react";
 import { authFetch, formatDateTimeTh } from "@/lib/api";
+import { triggerStudyCelebration } from "@/lib/backdropEvents";
+import { playCorrectChime, playWrongTone } from "@/lib/studySounds";
 import type { ClassroomView } from "@/lib/learning-types";
 import {
   BADGE_META,
@@ -29,8 +31,10 @@ type DeckFilter = "ALL" | "NEEDS_REVIEW" | "MASTERED";
 
 export function ReviewDeckTab({
   onGoToTutor,
+  onProgressChange,
 }: {
   onGoToTutor?: (classroomId?: number | null) => void;
+  onProgressChange?: (progress: StudentProgressView) => void;
 }) {
   const { pushToast } = useToast();
   const [classrooms, setClassrooms] = useState<ClassroomView[]>([]);
@@ -91,7 +95,12 @@ export function ReviewDeckTab({
         prev.map((it) => (it.id === res.item.id ? res.item : it))
       );
       setProgress(res.progress);
+      onProgressChange?.(res.progress);
       if (understood) {
+        playCorrectChime();
+        if (res.item.mastered) {
+          triggerStudyCelebration("small");
+        }
         if (res.item.mastered && !item.mastered) {
           pushToast(
             `ยอดเยี่ยม! ปิดจุดอ่อนเรื่อง "${res.item.topic}" สำเร็จ (+${res.xpEarned} XP)`,
@@ -104,6 +113,7 @@ export function ReviewDeckTab({
           );
         }
       } else {
+        playWrongTone();
         setRevealedIds((prev) => ({ ...prev, [item.id]: true }));
         pushToast(
           "เก็บไว้ทบทวนซ้ำให้อีกครั้งแล้ว ลองอ่านคำอธิบายแนวคิดด้านล่างนะ",

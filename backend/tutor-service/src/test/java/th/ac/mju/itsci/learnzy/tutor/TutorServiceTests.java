@@ -508,7 +508,7 @@ class TutorServiceTests {
                         new LearningMaterialSnippet(1L, "ใบงานกฎนิวตัน", teacherQuestion + " ความสัมพันธ์ ΣF = ma แรงลัพธ์เท่ากับมวลคูณความเร่ง"),
                         new LearningMaterialSnippet(2L, "ชีทประวัติศาสตร์อยุธยา", "การสถาปนากรุงศรีอยุธยาและการค้าทางทะเลสมัยโบราณ")
                 ),
-                "ใบงานที่ 1", teacherQuestion
+                "ใบงานที่ 1", teacherQuestion, "explorer"
         );
 
         BehaviorRiskService.RiskAssessment exempt = behaviorRiskService.evaluate(
@@ -589,6 +589,233 @@ class TutorServiceTests {
         } finally {
             stub.stop(0);
         }
+    }
+
+    @Test
+    void storyModeScaffoldingFaqCachePivotAndImageThumbnail() throws Exception {
+        String student1 = token(401L, 30L, "sch3.stu1", Role.STUDENT);
+        String student2 = token(402L, 30L, "sch3.stu2", Role.STUDENT);
+
+        // 1. Create session with storyMode=false, then toggle PUT /api/tutor/sessions/{id}/story-mode -> true
+        MvcResult sessionRes = mockMvc.perform(post("/api/tutor/sessions")
+                        .header("Authorization", "Bearer " + student1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("classroomId", 700L, "title", "Story Mode Test", "storyMode", false))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.storyMode").value(false))
+                .andReturn();
+        long storySessionId = readJson(sessionRes).get("id").asLong();
+
+        mockMvc.perform(put("/api/tutor/sessions/" + storySessionId + "/story-mode")
+                        .header("Authorization", "Bearer " + student1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("storyMode", true))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.storyMode").value(true));
+
+        // Story Mode chat response frames as interactive story adventure (and does not use FAQ cache)
+        MvcResult storyChat = mockMvc.perform(post("/api/tutor/chat")
+                        .header("Authorization", "Bearer " + student1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "sessionId", storySessionId,
+                                "classroomId", 700L,
+                                "message", "อธิบายกฎการเคลื่อนที่ของนิวตันให้หน่อยครับ",
+                                "imageBase64", "iVBORw0KGgo=",
+                                "imageMimeType", "image/png",
+                                "imageName", "diagram.png"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.session.storyMode").value(true))
+                .andExpect(jsonPath("$.fromCache").value(false))
+                .andExpect(jsonPath("$.userMessage.imageDataUrl").value("data:image/png;base64,iVBORw0KGgo="))
+                .andExpect(jsonPath("$.assistantMessage.pivoted").value(false))
+                .andReturn();
+        assertThat(readJson(storyChat).get("assistantMessage").get("content").asString()).contains("นิทานผจญภัย");
+
+        // 2. Per-turn scaffolding: HINT_MORE, ANALOGY_MORE, SIMPLER_EXPLAIN
+        MvcResult hintMore = mockMvc.perform(post("/api/tutor/chat")
+                        .header("Authorization", "Bearer " + student1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "sessionId", storySessionId,
+                                "classroomId", 700L,
+                                "message", "ยังงงเรื่องแรงลัพธ์อยู่ครับ",
+                                "actionType", "HINT_MORE",
+                                "storyMode", false
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(readJson(hintMore).get("assistantMessage").get("content").asString()).contains("คำใบ้เพิ่ม");
+
+        MvcResult analogyMore = mockMvc.perform(post("/api/tutor/chat")
+                        .header("Authorization", "Bearer " + student1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "sessionId", storySessionId,
+                                "classroomId", 700L,
+                                "message", "ขอตัวอย่างเปรียบเทียบเรื่องแรงลัพธ์",
+                                "actionType", "ANALOGY_MORE",
+                                "studentInterests", "บาสเกตบอล"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String analogyReply = readJson(analogyMore).get("assistantMessage").get("content").asString();
+        assertThat(analogyReply).contains("อุปมาเพิ่มเติม").contains("บาสเกตบอล");
+
+        MvcResult simpler = mockMvc.perform(post("/api/tutor/chat")
+                        .header("Authorization", "Bearer " + student1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "sessionId", storySessionId,
+                                "classroomId", 700L,
+                                "message", "อธิบายเรื่องสมการให้ง่ายกว่านี้ได้ไหม",
+                                "actionType", "SIMPLER_EXPLAIN"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(readJson(simpler).get("assistantMessage").get("content").asString()).contains("ง่ายขึ้น");
+
+        // 3. FAQ Semantic Cache: conceptual NORMAL turn miss -> same normalized question hits (fromCache=true)
+        MvcResult cacheMiss = mockMvc.perform(post("/api/tutor/chat")
+                        .header("Authorization", "Bearer " + student1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "classroomId", 700L,
+                                "message", "อธิบายกฎนิวตันคืออะไร?",
+                                "actionType", "NORMAL"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fromCache").value(false))
+                .andReturn();
+        String firstReply = readJson(cacheMiss).get("assistantMessage").get("content").asString();
+
+        MvcResult cacheHit = mockMvc.perform(post("/api/tutor/chat")
+                        .header("Authorization", "Bearer " + student2)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "classroomId", 700L,
+                                "message", "  อธิบายกฎนิวตันคืออะไร!!  ",
+                                "actionType", "NORMAL"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fromCache").value(true))
+                .andReturn();
+        assertThat(readJson(cacheHit).get("assistantMessage").get("content").asString()).isEqualTo(firstReply);
+
+        // 4. Anti-cheat banner persisted: pivoted=true and non-blank riskWarning on assistant message
+        MvcResult pivotRes = mockMvc.perform(post("/api/tutor/chat")
+                        .header("Authorization", "Bearer " + student1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "sessionId", storySessionId,
+                                "classroomId", 700L,
+                                "message", "ขอเฉลยหน่อย คำตอบคืออะไร"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assistantMessage.pivoted").value(true))
+                .andExpect(jsonPath("$.assistantMessage.riskWarning").isNotEmpty())
+                .andReturn();
+        assertThat(readJson(pivotRes).get("warning").asString())
+                .isEqualTo(readJson(pivotRes).get("assistantMessage").get("riskWarning").asString());
+    }
+
+    @Test
+    void sseChatStreamEmitsMetaChunksAndDoneEvents() throws Exception {
+        String studentToken = token(403L, 31L, "sch31.stu1", Role.STUDENT);
+
+        MvcResult started = mockMvc.perform(post("/api/tutor/chat/stream")
+                        .header("Authorization", "Bearer " + studentToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "classroomId", 710L,
+                                "message", "ช่วยอธิบายความหมายของอัลกอริทึมเบื้องต้นหน่อยครับ"
+                        ))))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        MvcResult completed = mockMvc.perform(asyncDispatch(started))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-cache"))
+                .andExpect(header().string("X-Accel-Buffering", "no"))
+                .andReturn();
+
+        assertThat(completed.getResponse().getContentType()).contains("text/event-stream");
+        String body = completed.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body).contains("event: meta\ndata: ");
+        assertThat(body).contains("event: chunk\ndata: {\"delta\":");
+        assertThat(body).contains("event: done\ndata: ");
+        assertThat(body).contains("\"fromCache\":false");
+    }
+
+    @Test
+    void activityHeartbeatEnrichesClassroomAnalyticsAndInternalOcrChecksSecret() throws Exception {
+        String studentToken = token(404L, 32L, "sch32.stu1", Role.STUDENT);
+        String teacherToken = token(405L, 32L, "teacher@sch32.ac.th", Role.TEACHER);
+
+        // Initial GET /api/tutor/activity/me returns zero defaults
+        mockMvc.perform(get("/api/tutor/activity/me").param("classroomId", "720")
+                        .header("Authorization", "Bearer " + studentToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activeSeconds").value(0))
+                .andExpect(jsonPath("$.pasteCount").value(0));
+
+        // POST /api/tutor/activity/heartbeat clamps activeSecondsDelta (999 -> 600) and progressByTopic (150 -> 100)
+        mockMvc.perform(post("/api/tutor/activity/heartbeat")
+                        .header("Authorization", "Bearer " + studentToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.ofEntries(
+                                Map.entry("classroomId", 720L),
+                                Map.entry("studentName", "ด.ญ.มานี"),
+                                Map.entry("activeSecondsDelta", 999),
+                                Map.entry("pasteDelta", 2),
+                                Map.entry("editDelta", 15),
+                                Map.entry("deleteDelta", 4),
+                                Map.entry("tabSwitchDelta", 3),
+                                Map.entry("hintDelta", 1),
+                                Map.entry("cheatDelta", 1),
+                                Map.entry("selfSolvedDelta", 2),
+                                Map.entry("progressByTopic", Map.of("กฎนิวตัน", 150, "สมการ", 45))
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activeSeconds").value(600))
+                .andExpect(jsonPath("$.pasteCount").value(2))
+                .andExpect(jsonPath("$.editCount").value(15))
+                .andExpect(jsonPath("$.deleteCount").value(4))
+                .andExpect(jsonPath("$.tabSwitchCount").value(3))
+                .andExpect(jsonPath("$.hintRequestCount").value(1))
+                .andExpect(jsonPath("$.cheatAlertCount").value(1))
+                .andExpect(jsonPath("$.selfSolvedCount").value(2))
+                .andExpect(jsonPath("$.progressByTopic.กฎนิวตัน").value(100))
+                .andExpect(jsonPath("$.progressByTopic.สมการ").value(45));
+
+        // Classroom analytics includes all enriched activity fields
+        mockMvc.perform(get("/api/tutor/analytics/classroom/720")
+                        .header("Authorization", "Bearer " + teacherToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.students.length()").value(1))
+                .andExpect(jsonPath("$.students[0].activeSeconds").value(600))
+                .andExpect(jsonPath("$.students[0].pasteCount").value(2))
+                .andExpect(jsonPath("$.students[0].editCount").value(15))
+                .andExpect(jsonPath("$.students[0].deleteCount").value(4))
+                .andExpect(jsonPath("$.students[0].tabSwitchCount").value(3))
+                .andExpect(jsonPath("$.students[0].hintRequestCount").value(1))
+                .andExpect(jsonPath("$.students[0].cheatAlertCount").value(1))
+                .andExpect(jsonPath("$.students[0].selfSolvedCount").value(2))
+                .andExpect(jsonPath("$.students[0].progressByTopic.สมการ").value(45));
+
+        // Internal OCR: missing/wrong secret -> 403; valid secret with blank GEMINI_API_KEY -> 200 {"text":""}
+        mockMvc.perform(post("/api/tutor/internal/ocr-page")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("imageBase64", "iVBORw0KGgo=", "mimeType", "image/png", "pageNumber", 1))))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/tutor/internal/ocr-page")
+                        .header(TenantHeaders.X_GATEWAY_SECRET, GATEWAY_SECRET)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("imageBase64", "iVBORw0KGgo=", "mimeType", "image/png", "pageNumber", 1))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.text").value(""));
     }
 
     private String token(long userId, long schoolId, String username, Role role) {

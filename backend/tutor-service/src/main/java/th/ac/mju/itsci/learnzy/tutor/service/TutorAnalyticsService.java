@@ -22,6 +22,8 @@ public class TutorAnalyticsService {
     private final OralQuizSetRepository oralQuizSetRepository;
     private final LearningServiceClient learningServiceClient;
     private final TutorChatService tutorChatService;
+    private final StudentActivityRepository activityRepository;
+    private final StudentActivityService activityService;
     private final ObjectMapper objectMapper;
 
     public TutorAnalyticsService(
@@ -32,6 +34,8 @@ public class TutorAnalyticsService {
             OralQuizSetRepository oralQuizSetRepository,
             LearningServiceClient learningServiceClient,
             TutorChatService tutorChatService,
+            StudentActivityRepository activityRepository,
+            StudentActivityService activityService,
             ObjectMapper objectMapper
     ) {
         this.sessionRepository = sessionRepository;
@@ -41,6 +45,8 @@ public class TutorAnalyticsService {
         this.oralQuizSetRepository = oralQuizSetRepository;
         this.learningServiceClient = learningServiceClient;
         this.tutorChatService = tutorChatService;
+        this.activityRepository = activityRepository;
+        this.activityService = activityService;
         this.objectMapper = objectMapper;
     }
 
@@ -104,6 +110,13 @@ public class TutorAnalyticsService {
             progressByStudent.put(p.getStudentId(), p);
         }
         Set<Long> allStudentIds = new LinkedHashSet<>();
+        Map<Long, StudentActivity> activityByStudent = new HashMap<>();
+        for (StudentActivity act : activityRepository.findBySchoolIdAndClassroomId(schoolId, classroomId)) {
+            activityByStudent.put(act.getStudentId(), act);
+            usernameByStudent.putIfAbsent(act.getStudentId(), act.getStudentUsername());
+            nameByStudent.putIfAbsent(act.getStudentId(), act.getStudentName());
+        }
+        allStudentIds.addAll(activityByStudent.keySet());
         allStudentIds.addAll(progressByStudent.keySet());
         allStudentIds.addAll(usernameByStudent.keySet());
         allStudentIds.addAll(msgCountByStudent.keySet());
@@ -111,6 +124,7 @@ public class TutorAnalyticsService {
         List<StudentAnalyticsRow> studentRows = new ArrayList<>();
         for (Long sid : allStudentIds) {
             StudentProgress p = progressByStudent.get(sid);
+            StudentActivity act = activityByStudent.get(sid);
             studentRows.add(new StudentAnalyticsRow(
                     sid,
                     usernameByStudent.getOrDefault(sid, "student-" + sid),
@@ -121,7 +135,16 @@ public class TutorAnalyticsService {
                     p != null ? p.getCorrectQuizzes() : 0,
                     maxRiskByStudent.getOrDefault(sid, 0),
                     highRiskTurnsByStudent.getOrDefault(sid, 0),
-                    msgCountByStudent.getOrDefault(sid, 0)
+                    msgCountByStudent.getOrDefault(sid, 0),
+                    act != null ? act.getActiveSeconds() : 0L,
+                    act != null ? act.getPasteCount() : 0,
+                    act != null ? act.getEditCount() : 0,
+                    act != null ? act.getDeleteCount() : 0,
+                    act != null ? act.getTabSwitchCount() : 0,
+                    act != null ? act.getHintRequestCount() : 0,
+                    act != null ? act.getCheatAlertCount() : 0,
+                    act != null ? act.getSelfSolvedCount() : 0,
+                    act != null ? activityService.parseProgress(act.getProgressByTopicJson()) : Map.of()
             ));
         }
         studentRows.sort(Comparator.comparingInt(StudentAnalyticsRow::maxRiskScore).reversed()

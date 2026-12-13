@@ -62,6 +62,15 @@ public class ChatMessage {
     @Column(name = "quiz_correct")
     private Boolean quizCorrect;
 
+    @Column(name = "pivoted", nullable = false)
+    private boolean pivoted = false;
+
+    @Column(name = "risk_warning", columnDefinition = "TEXT")
+    private String riskWarning;
+
+    @Column(name = "image_data_url", columnDefinition = "TEXT")
+    private String imageDataUrl;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -128,6 +137,15 @@ public class ChatMessage {
 
     public Boolean getQuizCorrect() { return quizCorrect; }
     public void setQuizCorrect(Boolean quizCorrect) { this.quizCorrect = quizCorrect; }
+
+    public boolean isPivoted() { return pivoted; }
+    public void setPivoted(boolean pivoted) { this.pivoted = pivoted; }
+
+    public String getRiskWarning() { return riskWarning; }
+    public void setRiskWarning(String riskWarning) { this.riskWarning = riskWarning; }
+
+    public String getImageDataUrl() { return imageDataUrl; }
+    public void setImageDataUrl(String imageDataUrl) { this.imageDataUrl = imageDataUrl; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

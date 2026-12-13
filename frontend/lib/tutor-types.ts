@@ -1,4 +1,13 @@
-export type TutorActionType = "PRACTICE" | "QUICK_QUIZ" | "ASK_QUESTION";
+export type ActionType =
+  | "NORMAL"
+  | "PRACTICE"
+  | "QUICK_QUIZ"
+  | "ASK_QUESTION"
+  | "HINT_MORE"
+  | "ANALOGY_MORE"
+  | "SIMPLER_EXPLAIN";
+
+export type TutorActionType = ActionType;
 
 export interface CreateSessionRequest {
   classroomId: number;
@@ -7,6 +16,7 @@ export interface CreateSessionRequest {
   title?: string | null;
   mode?: string | null;
   studentName?: string | null;
+  storyMode?: boolean | null;
 }
 
 export interface ChatSessionView {
@@ -23,6 +33,7 @@ export interface ChatSessionView {
   turnCount: number;
   createdAt: string;
   updatedAt: string;
+  storyMode?: boolean;
 }
 
 export interface QuickQuizView {
@@ -64,6 +75,9 @@ export interface ChatMessageView {
   quizAnswered: boolean;
   quizCorrect: boolean | null;
   createdAt: string;
+  pivoted?: boolean;
+  riskWarning?: string | null;
+  imageDataUrl?: string | null;
 }
 
 export interface ChatRequest {
@@ -72,7 +86,7 @@ export interface ChatRequest {
   unitId?: number | null;
   assignmentId?: number | null;
   message: string;
-  actionType?: TutorActionType | string | null;
+  actionType?: ActionType | string | null;
   studentInterests?: string | null;
   studentName?: string | null;
   imageBase64?: string | null;
@@ -84,6 +98,7 @@ export interface ChatRequest {
   turnDurationSeconds?: number;
   turnTabSwitchCount?: number;
   turnAwaySeconds?: number;
+  storyMode?: boolean | null;
 }
 
 export interface StudentProgressView {
@@ -110,6 +125,42 @@ export interface ChatResponse {
   assistantMessage: ChatMessageView;
   progress: StudentProgressView;
   warning: string | null;
+  fromCache?: boolean;
+}
+
+export interface StoryModeRequest {
+  storyMode: boolean;
+}
+
+export interface ActivityHeartbeatRequest {
+  classroomId: number;
+  studentName?: string | null;
+  activeSecondsDelta?: number | null;
+  pasteDelta?: number | null;
+  editDelta?: number | null;
+  deleteDelta?: number | null;
+  tabSwitchDelta?: number | null;
+  hintDelta?: number | null;
+  cheatDelta?: number | null;
+  selfSolvedDelta?: number | null;
+  progressByTopic?: Record<string, number> | null;
+}
+
+export interface StudentActivityView {
+  classroomId: number;
+  studentId: number;
+  studentUsername?: string;
+  studentName?: string;
+  activeSeconds: number;
+  pasteCount: number;
+  editCount: number;
+  deleteCount: number;
+  tabSwitchCount: number;
+  hintRequestCount: number;
+  cheatAlertCount: number;
+  selfSolvedCount: number;
+  progressByTopic: Record<string, number>;
+  lastActiveAt?: string | null;
 }
 
 export interface FeedbackRequest {
@@ -237,6 +288,15 @@ export interface StudentAnalyticsRow {
   maxRiskScore: number;
   highRiskTurns: number;
   messageCount: number;
+  activeSeconds?: number;
+  pasteCount?: number;
+  editCount?: number;
+  deleteCount?: number;
+  tabSwitchCount?: number;
+  hintRequestCount?: number;
+  cheatAlertCount?: number;
+  selfSolvedCount?: number;
+  progressByTopic?: Record<string, number>;
 }
 
 export interface HighRiskLogEntry {

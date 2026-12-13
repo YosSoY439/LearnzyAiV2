@@ -14,6 +14,8 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  Image as ImageIcon,
+  Maximize2,
   Paperclip,
   Plus,
   Sparkles,
@@ -34,8 +36,23 @@ import type {
   TutorTranscriptMessage,
   UnitView,
 } from "@/lib/learning-types";
+import {
+  ChatImageLightbox,
+  type LightboxImage,
+} from "@/components/ChatImageLightbox";
 import { useToast } from "@/components/Providers";
 import { EmptyState, Modal } from "@/components/ui";
+
+function isImageAttachment(
+  fileName?: string | null,
+  contentType?: string | null
+): boolean {
+  if (contentType && contentType.toLowerCase().startsWith("image/")) {
+    return true;
+  }
+  if (!fileName) return false;
+  return /\.(png|jpe?g|webp)$/i.test(fileName.trim());
+}
 
 function submissionStatusBadge(status: SubmissionStatus) {
   switch (status) {
@@ -115,6 +132,16 @@ export function AssignmentsGradingTab() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewType, setPreviewType] = useState<string>("");
   const [loadingPreview, setLoadingPreview] = useState(false);
+
+  // Fullscreen image lightbox state
+  const [lightboxState, setLightboxState] = useState<{
+    image: LightboxImage;
+    submissionId: number;
+    ownsObjectUrl: boolean;
+  } | null>(null);
+  const [loadingLightboxId, setLoadingLightboxId] = useState<number | null>(
+    null
+  );
 
   const classroomsQuery = useQuery({
     queryKey: ["learning", "classrooms"],
@@ -211,7 +238,84 @@ export function AssignmentsGradingTab() {
     };
   }, [previewUrl]);
 
+  useEffect(() => {
+    return () => {
+      if (lightboxState?.ownsObjectUrl) {
+        window.URL.revokeObjectURL(lightboxState.image.src);
+      }
+    };
+  }, [lightboxState]);
+
+  const closeLightbox = () => {
+    if (lightboxState?.ownsObjectUrl) {
+      window.URL.revokeObjectURL(lightboxState.image.src);
+    }
+    setLightboxState(null);
+  };
+
+  const openImageLightbox = async (
+    sub: SubmissionView,
+    existingUrl?: string | null
+  ) => {
+    if (!sub.id) return;
+    if (existingUrl) {
+      if (lightboxState?.ownsObjectUrl) {
+        window.URL.revokeObjectURL(lightboxState.image.src);
+      }
+      setLightboxState({
+        image: {
+          src: existingUrl,
+          name: sub.fileName || "รูปภาพที่ส่ง",
+        },
+        submissionId: sub.id,
+        ownsObjectUrl: false,
+      });
+      return;
+    }
+    setLoadingLightboxId(sub.id);
+    try {
+      const { blob } = await authFetchBlob(
+        `/learning/submissions/${sub.id}/file?inline=true`
+      );
+      const url = window.URL.createObjectURL(blob);
+      if (lightboxState?.ownsObjectUrl) {
+        window.URL.revokeObjectURL(lightboxState.image.src);
+      }
+      setLightboxState({
+        image: {
+          src: url,
+          name: sub.fileName || "รูปภาพที่ส่ง",
+        },
+        submissionId: sub.id,
+        ownsObjectUrl: true,
+      });
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "ไม่สามารถเปิดรูปภาพได้",
+        "error"
+      );
+    } finally {
+      setLoadingLightboxId(null);
+    }
+  };
+
+  const handleLightboxDownload = async (image: LightboxImage) => {
+    if (!lightboxState) return;
+    try {
+      await authDownload(
+        `/learning/submissions/${lightboxState.submissionId}/file`,
+        image.name || "submission-image"
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : "ดาวน์โหลดรูปภาพไม่สำเร็จ",
+        "error"
+      );
+    }
+  };
+
   const openGradingModal = (sub: SubmissionView) => {
+    closeLightbox();
     if (previewUrl) {
       window.URL.revokeObjectURL(previewUrl);
       setPreviewUrl(null);
@@ -223,6 +327,7 @@ export function AssignmentsGradingTab() {
   };
 
   const closeGradingModal = () => {
+    closeLightbox();
     if (previewUrl) {
       window.URL.revokeObjectURL(previewUrl);
       setPreviewUrl(null);
@@ -760,10 +865,31 @@ export function AssignmentsGradingTab() {
                             </td>
                             <td className="px-3.5 py-3">
                               {sub.hasFile ? (
-                                <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-700">
-                                  <Paperclip className="h-3 w-3" />
-                                  {sub.fileName}
-                                </span>
+                                sub.id != null &&
+                                isImageAttachment(
+                                  sub.fileName,
+                                  sub.fileContentType
+                                ) ? (
+                                  <button
+                                    type="button"
+                                    disabled={loadingLightboxId === sub.id}
+                                    onClick={() => openImageLightbox(sub)}
+                                    className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800 ring-1 ring-inset ring-teal-200 transition hover:bg-teal-100 disabled:opacity-60"
+                                    title="คลิกเพื่อดูรูปภาพเต็มจอ"
+                                  >
+                                    <ImageIcon className="h-3 w-3 shrink-0" />
+                                    <span className="max-w-[160px] truncate">
+                                      {loadingLightboxId === sub.id
+                                        ? "กำลังเปิดรูป..."
+                                        : sub.fileName}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-700">
+                                    <Paperclip className="h-3 w-3" />
+                                    {sub.fileName}
+                                  </span>
+                                )
                               ) : (
                                 <span className="text-slate-400">-</span>
                               )}
@@ -987,7 +1113,7 @@ export function AssignmentsGradingTab() {
                     </span>
                   </div>
                   {gradingSubmission.hasFile && gradingSubmission.id != null ? (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         disabled={loadingPreview}
@@ -999,6 +1125,29 @@ export function AssignmentsGradingTab() {
                         <Eye className="h-3.5 w-3.5" />
                         {loadingPreview ? "กำลังโหลด..." : "ดูตัวอย่าง"}
                       </button>
+                      {isImageAttachment(
+                        gradingSubmission.fileName,
+                        gradingSubmission.fileContentType
+                      ) ? (
+                        <button
+                          type="button"
+                          disabled={loadingLightboxId === gradingSubmission.id}
+                          onClick={() =>
+                            openImageLightbox(
+                              gradingSubmission,
+                              previewUrl && previewType.startsWith("image/")
+                                ? previewUrl
+                                : null
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-60"
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" />
+                          {loadingLightboxId === gradingSubmission.id
+                            ? "กำลังเปิด..."
+                            : "ดูรูปเต็มจอ"}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={async () => {
@@ -1027,12 +1176,32 @@ export function AssignmentsGradingTab() {
 
                 {previewUrl ? (
                   <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white">
-                    {previewType.startsWith("image/") ? (
-                      <img
-                        src={previewUrl}
-                        alt={gradingSubmission.fileName || "attachment preview"}
-                        className="max-h-72 w-full object-contain"
-                      />
+                    {previewType.startsWith("image/") ||
+                    isImageAttachment(
+                      gradingSubmission.fileName,
+                      gradingSubmission.fileContentType
+                    ) ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openImageLightbox(gradingSubmission, previewUrl)
+                        }
+                        className="group relative block w-full cursor-zoom-in bg-slate-950/5 text-left"
+                        title="คลิกเพื่อขยายดูรูปภาพเต็มจอ"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={previewUrl}
+                          alt={
+                            gradingSubmission.fileName || "attachment preview"
+                          }
+                          className="max-h-72 w-full object-contain transition group-hover:opacity-95"
+                        />
+                        <span className="pointer-events-none absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full bg-slate-900/75 px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs">
+                          <Maximize2 className="h-3 w-3" />
+                          คลิกเพื่อขยายเต็มจอ
+                        </span>
+                      </button>
                     ) : previewType === "application/pdf" ? (
                       <iframe
                         src={previewUrl}
@@ -1272,6 +1441,12 @@ export function AssignmentsGradingTab() {
           </div>
         ) : null}
       </Modal>
+
+      <ChatImageLightbox
+        image={lightboxState?.image ?? null}
+        onClose={closeLightbox}
+        onDownload={handleLightboxDownload}
+      />
     </div>
   );
 }

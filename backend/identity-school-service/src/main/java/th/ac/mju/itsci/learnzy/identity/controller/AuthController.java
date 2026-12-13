@@ -19,11 +19,20 @@ import th.ac.mju.itsci.learnzy.identity.repository.UserAccountRepository;
 import th.ac.mju.itsci.learnzy.identity.security.IdentityAuthHelper;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
+
+    private static final int MAX_AVATAR_URL_LENGTH = 350_000;
+    private static final List<String> ALLOWED_AVATAR_PREFIXES = List.of(
+            "data:image/png;base64,",
+            "data:image/jpeg;base64,",
+            "data:image/jpg;base64,",
+            "data:image/webp;base64,"
+    );
 
     private final UserAccountRepository userAccountRepository;
     private final SchoolRepository schoolRepository;
@@ -123,6 +132,29 @@ public class AuthController {
             }
             user = userAccountRepository.save(user);
         }
+        School school = user.getSchoolId() == null ? null : schoolRepository.findById(user.getSchoolId()).orElse(null);
+        return UserView.from(user, school);
+    }
+
+    @PutMapping("/avatar")
+    public UserView updateAvatar(HttpServletRequest request, @RequestBody(required = false) UpdateAvatarRequest body) {
+        UserAccount user = authHelper.requireAuth(request);
+        String raw = body == null ? null : body.avatarUrl();
+        if (raw == null || raw.isBlank()) {
+            user.setAvatarUrl(null);
+        } else {
+            String trimmed = raw.trim();
+            String lower = trimmed.toLowerCase(Locale.ROOT);
+            boolean validPrefix = ALLOWED_AVATAR_PREFIXES.stream().anyMatch(lower::startsWith);
+            if (!validPrefix || trimmed.length() > MAX_AVATAR_URL_LENGTH) {
+                throw ApiException.badRequest(
+                        "INVALID_AVATAR",
+                        "Avatar must be a PNG, JPEG, JPG, or WEBP base64 data URL within 350,000 characters"
+                );
+            }
+            user.setAvatarUrl(trimmed);
+        }
+        user = userAccountRepository.save(user);
         School school = user.getSchoolId() == null ? null : schoolRepository.findById(user.getSchoolId()).orElse(null);
         return UserView.from(user, school);
     }

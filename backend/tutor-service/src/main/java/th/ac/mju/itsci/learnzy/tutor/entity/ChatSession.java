@@ -41,6 +41,9 @@ public class ChatSession {
     @Column(name = "turn_count", nullable = false)
     private int turnCount = 0;
 
+    @Column(name = "story_mode", nullable = false)
+    private boolean storyMode = false;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -98,6 +101,9 @@ public class ChatSession {
 
     public int getTurnCount() { return turnCount; }
     public void setTurnCount(int turnCount) { this.turnCount = turnCount; }
+
+    public boolean isStoryMode() { return storyMode; }
+    public void setStoryMode(boolean storyMode) { this.storyMode = storyMode; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

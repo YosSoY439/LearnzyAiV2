@@ -8,6 +8,7 @@ export interface PersonaRequest {
   personaStyle?: string | null;
   systemInstruction?: string | null;
   avatarEmoji?: string | null;
+  avatarKey?: string | null;
   isDefault?: boolean | null;
 }
 
@@ -19,6 +20,7 @@ export interface PersonaView {
   personaStyle: string | null;
   systemInstruction: string | null;
   avatarEmoji: string | null;
+  avatarKey?: string | null;
   isDefault: boolean;
   createdAt: string;
 }
@@ -149,6 +151,7 @@ export interface MaterialView {
   contentType: string;
   fileSize: number;
   pageCount: number;
+  extractionMethod?: string | null;
   studentReadable: boolean;
   studentDownloadable: boolean;
   canRead: boolean;
@@ -315,6 +318,15 @@ export interface StudentAnalyticsRow {
   maxRiskScore: number;
   highRiskTurns: number;
   messageCount: number;
+  activeSeconds?: number;
+  pasteCount?: number;
+  editCount?: number;
+  deleteCount?: number;
+  tabSwitchCount?: number;
+  hintRequestCount?: number;
+  cheatAlertCount?: number;
+  selfSolvedCount?: number;
+  progressByTopic?: Record<string, number> | null;
 }
 
 export interface HighRiskLogEntry {

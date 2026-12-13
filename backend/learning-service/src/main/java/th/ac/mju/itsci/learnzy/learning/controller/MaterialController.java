@@ -111,6 +111,7 @@ public class MaterialController {
         material.setStorageKey(stored.storageKey());
         material.setExtractedText(extraction.extractedText());
         material.setPageCount(extraction.pageCount());
+        material.setExtractionMethod(extraction.extractionMethod());
         material.setStudentReadable(studentReadable);
         material.setStudentDownloadable(studentDownloadable);
         material.setUploadedBy(actor.userId());
@@ -176,6 +177,7 @@ public class MaterialController {
         material.setStorageKey(stored.storageKey());
         material.setExtractedText(extraction.extractedText());
         material.setPageCount(extraction.pageCount());
+        material.setExtractionMethod(extraction.extractionMethod());
         CourseMaterial saved = materialRepository.save(material);
 
         fileStorageService.delete(oldKey);
@@ -196,6 +198,7 @@ public class MaterialController {
         );
         material.setExtractedText(extraction.extractedText());
         material.setPageCount(extraction.pageCount());
+        material.setExtractionMethod(extraction.extractionMethod());
         return toView(materialRepository.save(material), actor, null);
     }
 
@@ -388,6 +391,7 @@ public class MaterialController {
                 m.getContentType(),
                 m.getFileSize(),
                 m.getPageCount(),
+                m.getExtractionMethod(),
                 m.isStudentReadable(),
                 m.isStudentDownloadable(),
                 canRead,

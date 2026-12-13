@@ -4,7 +4,6 @@ import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
-  GraduationCap,
   Lock,
   ShieldCheck,
   User,
@@ -16,6 +15,8 @@ import {
   roleHomePath,
   saveSession,
 } from "@/lib/api";
+import { LearnZyMascotFull } from "@/components/LearnZyMascot";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import type { LoginResponse } from "@/lib/types";
 
 function LoginForm() {
@@ -70,16 +71,17 @@ function LoginForm() {
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-gradient-to-br from-slate-50 via-[#f6fbfa] to-amber-50/50 px-4 py-10">
-      <div className="pointer-events-none absolute -top-24 -right-24 h-80 w-80 rounded-full bg-teal-200/30 blur-3xl" />
-      <div className="pointer-events-none absolute -bottom-24 -left-24 h-80 w-80 rounded-full bg-amber-200/30 blur-3xl" />
+    <div className="relative flex min-h-screen items-center justify-center overflow-hidden px-4 py-10">
+      <div className="absolute top-4 right-4 z-10 sm:top-6 sm:right-6">
+        <ThemeToggle variant="surface" />
+      </div>
 
-      <div className="relative w-full max-w-md rounded-3xl border border-slate-200/80 bg-white/95 p-8 shadow-xl shadow-slate-200/50 backdrop-blur">
+      <div className="cosmo-shell animate-card-rise relative w-full max-w-md overflow-hidden rounded-3xl p-8 pl-10">
+        {/* เส้นขอบกระดาษสมุดโน้ต (margin line) */}
+        <span className="pointer-events-none absolute inset-y-0 left-5 w-px bg-rose-200/80" aria-hidden="true" />
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-md shadow-teal-600/20">
-            <GraduationCap className="h-7 w-7" />
-          </div>
-          <h1 className="mt-4 text-2xl font-bold tracking-tight text-slate-900">
+          <LearnZyMascotFull size={96} className="animate-mascot-float drop-shadow-sm" />
+          <h1 className="mt-3 text-2xl font-bold tracking-tight text-slate-900">
             LearnZy <span className="text-teal-600">V2</span>
           </h1>
           <p className="mt-1 text-sm text-slate-500">
@@ -171,7 +173,7 @@ export default function LoginPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-[#f8faf9] text-sm text-slate-500">
+        <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
           กำลังโหลดหน้าเข้าสู่ระบบ...
         </div>
       }

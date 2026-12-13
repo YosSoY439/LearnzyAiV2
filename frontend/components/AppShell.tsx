@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
   Building2,
-  GraduationCap,
+  ImagePlus,
   KeyRound,
   LogOut,
   Shield,
-  UserCircle2,
+  Trash2,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import {
   ApiClientError,
@@ -22,9 +24,81 @@ import {
   updateStoredUser,
 } from "@/lib/api";
 import type { AuthUser, ChangePasswordResponse, Role } from "@/lib/types";
+import { isSoundEnabled, playCorrectChime, setSoundEnabled, subscribeSoundPref } from "@/lib/studySounds";
 import { useToast } from "./Providers";
+import { LearnZyMascotAvatar } from "./LearnZyMascot";
 import { NotificationBell } from "./NotificationBell";
+import { ThemeToggle } from "./ThemeToggle";
 import { Modal } from "./ui";
+
+const AVATAR_MAX_CHARS = 300 * 1024;
+const AVATAR_ALLOWED_TYPES = ["image/png", "image/jpeg", "image/webp"];
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new window.Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("ไม่สามารถอ่านไฟล์รูปภาพนี้ได้"));
+    img.src = src;
+  });
+}
+
+/** ตรวจชนิดไฟล์ + ย่อรูปเป็นสี่เหลี่ยมจัตุรัสแล้วแปลงเป็น data URL (ไม่เกิน 300KB) */
+async function fileToAvatarDataUrl(file: File): Promise<string> {
+  if (!AVATAR_ALLOWED_TYPES.includes(file.type)) {
+    throw new Error("รองรับเฉพาะไฟล์ PNG, JPEG หรือ WEBP เท่านั้น");
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(objectUrl);
+    const side = Math.min(img.naturalWidth, img.naturalHeight);
+    if (!side) throw new Error("ไม่สามารถอ่านไฟล์รูปภาพนี้ได้");
+    const sx = (img.naturalWidth - side) / 2;
+    const sy = (img.naturalHeight - side) / 2;
+    for (const size of [256, 192, 128, 96]) {
+      const target = Math.min(size, side);
+      const canvas = document.createElement("canvas");
+      canvas.width = target;
+      canvas.height = target;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("เบราว์เซอร์ไม่รองรับการประมวลผลรูปภาพ");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, target, target);
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, target, target);
+      for (const quality of [0.85, 0.7, 0.55]) {
+        const dataUrl = canvas.toDataURL("image/jpeg", quality);
+        if (dataUrl.length <= AVATAR_MAX_CHARS) return dataUrl;
+      }
+    }
+    throw new Error("รูปภาพมีขนาดใหญ่เกินไป (ต้องไม่เกิน 300KB) กรุณาเลือกรูปอื่น");
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function UserAvatar({ user, size = 28 }: { user: AuthUser; size?: number }) {
+  if (user.avatarUrl) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={user.avatarUrl}
+        alt={user.displayName}
+        width={size}
+        height={size}
+        style={{ width: size, height: size }}
+        className="shrink-0 rounded-full object-cover ring-1 ring-slate-200"
+      />
+    );
+  }
+  return (
+    <span
+      style={{ width: size, height: size }}
+      className="flex shrink-0 items-center justify-center rounded-full bg-teal-100 text-xs font-bold text-teal-800"
+    >
+      {(user.displayName || "?").trim().charAt(0).toUpperCase()}
+    </span>
+  );
+}
 
 export function useRoleGuard(allowedRole: Role) {
   const router = useRouter();
@@ -110,6 +184,9 @@ export function AppShell({
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [savingPassword, setSavingPassword] = useState(false);
+  const [savingAvatar, setSavingAvatar] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const soundOn = useSyncExternalStore(subscribeSoundPref, isSoundEnabled, () => true);
 
   useEffect(() => {
     setDisplayName(user.displayName);
@@ -157,6 +234,42 @@ export function AppShell({
     }
   };
 
+  const saveAvatar = async (avatarUrl: string | null) => {
+    setSavingAvatar(true);
+    try {
+      const updated = await authFetch<AuthUser>("/auth/avatar", {
+        method: "PUT",
+        body: JSON.stringify({ avatarUrl }),
+      });
+      const next = { ...user, ...updated, avatarUrl: updated?.avatarUrl ?? null };
+      updateStoredUser(next);
+      onUserUpdated?.(next);
+      pushToast(avatarUrl ? "อัปเดตรูปโปรไฟล์เรียบร้อยแล้ว" : "ลบรูปโปรไฟล์แล้ว", "success");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "ไม่สามารถบันทึกรูปโปรไฟล์ได้", "error");
+    } finally {
+      setSavingAvatar(false);
+    }
+  };
+
+  const handleAvatarPicked = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const dataUrl = await fileToAvatarDataUrl(file);
+      await saveAvatar(dataUrl);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "ไม่สามารถประมวลผลรูปภาพได้", "error");
+    }
+  };
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundEnabled(next);
+    if (next) playCorrectChime();
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPassword.length < 6) {
@@ -200,13 +313,11 @@ export function AppShell({
           : "bg-emerald-50 text-emerald-800 ring-emerald-200";
 
   return (
-    <div className="min-h-screen bg-[#f8faf9]">
+    <div className="min-h-screen">
       <header className="no-print sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-600 text-white shadow-xs">
-              <GraduationCap className="h-5 w-5" />
-            </div>
+            <LearnZyMascotAvatar size={40} />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-base font-bold tracking-tight text-slate-900">
@@ -234,10 +345,21 @@ export function AppShell({
             <NotificationBell userRole={user.role} />
             <button
               type="button"
-              onClick={() => setProfileOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              onClick={toggleSound}
+              title={soundOn ? "ปิดเสียงเอฟเฟกต์" : "เปิดเสียงเอฟเฟกต์"}
+              aria-label={soundOn ? "ปิดเสียงเอฟเฟกต์" : "เปิดเสียงเอฟเฟกต์"}
+              aria-pressed={soundOn}
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-xs transition hover:bg-slate-50 hover:text-slate-900"
             >
-              <UserCircle2 className="h-4 w-4 text-teal-600" />
+              {soundOn ? <Volume2 className="h-4 w-4 text-teal-600" /> : <VolumeX className="h-4 w-4 text-slate-400" />}
+            </button>
+            <ThemeToggle variant="surface" />
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <UserAvatar user={user} size={26} />
               <span className="hidden sm:inline">{user.displayName}</span>
             </button>
             <button
@@ -303,6 +425,45 @@ export function AppShell({
         maxWidth="max-w-xl"
       >
         <div className="space-y-6">
+          <div className="flex items-center gap-4">
+            <UserAvatar user={user} size={64} />
+            <div className="min-w-0 flex-1">
+              <h4 className="text-sm font-semibold text-slate-900">รูปโปรไฟล์</h4>
+              <p className="mt-0.5 text-[11px] text-slate-500">PNG, JPEG หรือ WEBP · ระบบจะย่อรูปให้อัตโนมัติ (ไม่เกิน 300KB)</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleAvatarPicked}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={savingAvatar}
+                  onClick={() => avatarInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <ImagePlus className="h-3.5 w-3.5 text-teal-600" />
+                  {savingAvatar ? "กำลังอัปโหลด..." : "เลือกรูปภาพ"}
+                </button>
+                {user.avatarUrl ? (
+                  <button
+                    type="button"
+                    disabled={savingAvatar}
+                    onClick={() => void saveAvatar(null)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    ลบรูป
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          <hr className="border-slate-100" />
+
           <form onSubmit={handleSaveProfile} className="space-y-3.5">
             <h4 className="text-sm font-semibold text-slate-900">ข้อมูลส่วนตัว</h4>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

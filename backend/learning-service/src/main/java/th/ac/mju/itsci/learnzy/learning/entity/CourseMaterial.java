@@ -41,6 +41,9 @@ public class CourseMaterial {
     @Column(name = "page_count", nullable = false)
     private int pageCount;
 
+    @Column(name = "extraction_method", nullable = false, length = 32)
+    private String extractionMethod = "TEXT";
+
     @Column(name = "student_readable", nullable = false)
     private boolean studentReadable = true;
 
@@ -64,6 +67,9 @@ public class CourseMaterial {
         }
         if (updatedAt == null) {
             updatedAt = now;
+        }
+        if (extractionMethod == null || extractionMethod.isBlank()) {
+            extractionMethod = "TEXT";
         }
     }
 
@@ -104,6 +110,9 @@ public class CourseMaterial {
 
     public int getPageCount() { return pageCount; }
     public void setPageCount(int pageCount) { this.pageCount = pageCount; }
+
+    public String getExtractionMethod() { return extractionMethod; }
+    public void setExtractionMethod(String extractionMethod) { this.extractionMethod = extractionMethod; }
 
     public boolean isStudentReadable() { return studentReadable; }
     public void setStudentReadable(boolean studentReadable) { this.studentReadable = studentReadable; }

@@ -23,6 +23,8 @@ import java.util.Objects;
 @Service
 public class TutorChatService {
 
+    private static final int MAX_IMAGE_DATA_URL_CHARS = 250_000;
+
     private final ChatSessionRepository sessionRepository;
     private final ChatMessageRepository messageRepository;
     private final ReviewItemRepository reviewItemRepository;
@@ -31,6 +33,8 @@ public class TutorChatService {
     private final HybridRagService hybridRagService;
     private final GeminiTutorClient geminiTutorClient;
     private final GamificationService gamificationService;
+    private final FaqCacheService faqCacheService;
+    private final StudentActivityService activityService;
     private final ObjectMapper objectMapper;
 
     public TutorChatService(
@@ -42,6 +46,8 @@ public class TutorChatService {
             HybridRagService hybridRagService,
             GeminiTutorClient geminiTutorClient,
             GamificationService gamificationService,
+            FaqCacheService faqCacheService,
+            StudentActivityService activityService,
             ObjectMapper objectMapper
     ) {
         this.sessionRepository = sessionRepository;
@@ -52,6 +58,8 @@ public class TutorChatService {
         this.hybridRagService = hybridRagService;
         this.geminiTutorClient = geminiTutorClient;
         this.gamificationService = gamificationService;
+        this.faqCacheService = faqCacheService;
+        this.activityService = activityService;
         this.objectMapper = objectMapper;
     }
 
@@ -81,6 +89,18 @@ public class TutorChatService {
         session.setTitle(req.title() != null && !req.title().isBlank() ? truncate(req.title().trim(), 200) : "บทสนทนาติว AI ใหม่");
         session.setMode(req.mode() != null && !req.mode().isBlank() ? req.mode().trim().toUpperCase() : "SOCRATIC");
         session.setTurnCount(0);
+        session.setStoryMode(Boolean.TRUE.equals(req.storyMode()));
+        return toSessionView(sessionRepository.save(session));
+    }
+
+    @Transactional
+    public ChatSessionView updateStoryMode(TrustedActor actor, Long sessionId, StoryModeRequest req) {
+        if (req == null || req.storyMode() == null) {
+            throw ApiException.badRequest("STORY_MODE_REQUIRED", "storyMode is required");
+        }
+        ChatSession session = sessionRepository.findByIdAndSchoolIdAndStudentId(sessionId, actor.schoolId(), actor.userId())
+                .orElseThrow(() -> ApiException.notFound("SESSION_NOT_FOUND", "Chat session not found"));
+        session.setStoryMode(req.storyMode());
         return toSessionView(sessionRepository.save(session));
     }
 
@@ -133,8 +153,14 @@ public class TutorChatService {
             session.setTitle(truncate(req.message().trim(), 60));
             session.setMode("SOCRATIC");
             session.setTurnCount(0);
+            session.setStoryMode(Boolean.TRUE.equals(req.storyMode()));
             session = sessionRepository.save(session);
         }
+        if (req.storyMode() != null && req.storyMode() != session.isStoryMode()) {
+            session.setStoryMode(req.storyMode());
+        }
+        final boolean storyMode = session.isStoryMode();
+        final boolean hasImage = req.imageBase64() != null && !req.imageBase64().isBlank();
 
         if (req.studentName() != null && !req.studentName().isBlank() && !req.studentName().equals(session.getStudentName())) {
             session.setStudentName(truncate(req.studentName().trim(), 200));
@@ -173,26 +199,52 @@ public class TutorChatService {
         userMsg.setRole("USER");
         userMsg.setContent(req.message().trim());
         userMsg.setImageName(req.imageName());
+        userMsg.setImageDataUrl(toCompactImageDataUrl(req.imageBase64(), req.imageMimeType()));
         userMsg.setRiskScore(risk.riskScore());
         userMsg.setRiskLevel(risk.riskLevel());
         userMsg.setRiskReasonsJson(writeJson(risk.reasons()));
         userMsg = messageRepository.save(userMsg);
 
         int nextTurn = session.getTurnCount() + 1;
-        GeminiTutorClient.TutorReplyResult replyResult = geminiTutorClient.generateSocraticReply(
-                context,
-                history,
-                req.message().trim(),
-                session.getStudentName(),
-                session.getStudentUsername(),
-                req.studentInterests(),
-                req.actionType(),
-                req.imageBase64(),
-                req.imageMimeType(),
-                citations,
-                risk.shouldPivot(),
-                nextTurn
+        Long effectiveAssignmentId = req.assignmentId() != null ? req.assignmentId() : session.getAssignmentId();
+        boolean cacheEligible = faqCacheService.isCacheable(
+                req.actionType(), storyMode, hasImage, risk.riskScore(), effectiveAssignmentId, req.message()
         );
+        boolean fromCache = false;
+        GeminiTutorClient.TutorReplyResult replyResult = null;
+        if (cacheEligible) {
+            var hit = faqCacheService.lookup(actor.schoolId(), session.getClassroomId(), req.message());
+            if (hit.isPresent()) {
+                FaqCacheService.CachedAnswer cached = hit.get();
+                replyResult = new GeminiTutorClient.TutorReplyResult(
+                        cached.reply(), null, cached.followUpPrompts(), cached.weakTopic()
+                );
+                fromCache = true;
+            }
+        }
+        if (replyResult == null) {
+            replyResult = geminiTutorClient.generateSocraticReply(
+                    context,
+                    history,
+                    req.message().trim(),
+                    session.getStudentName(),
+                    session.getStudentUsername(),
+                    req.studentInterests(),
+                    req.actionType(),
+                    req.imageBase64(),
+                    req.imageMimeType(),
+                    citations,
+                    risk.shouldPivot(),
+                    nextTurn,
+                    storyMode
+            );
+            if (cacheEligible && !risk.shouldPivot() && replyResult.quickQuiz() == null) {
+                faqCacheService.store(
+                        actor.schoolId(), session.getClassroomId(), req.message(),
+                        replyResult.reply(), replyResult.followUpPrompts(), replyResult.weakTopic()
+                );
+            }
+        }
 
         ChatMessage assistantMsg = new ChatMessage();
         assistantMsg.setSchoolId(actor.schoolId());
@@ -207,6 +259,8 @@ public class TutorChatService {
         assistantMsg.setWeakTopic(replyResult.weakTopic());
         assistantMsg.setRiskScore(0);
         assistantMsg.setRiskLevel("LOW");
+        assistantMsg.setPivoted(risk.shouldPivot());
+        assistantMsg.setRiskWarning(risk.warning());
         assistantMsg = messageRepository.save(assistantMsg);
 
         session.setTurnCount(nextTurn);
@@ -220,6 +274,18 @@ public class TutorChatService {
                 session.getStudentUsername(),
                 session.getStudentName(),
                 risk.riskScore()
+        );
+
+        String action = req.actionType() == null ? "" : req.actionType().trim().toUpperCase();
+        boolean hintAction = "HINT".equals(action) || "HINT_MORE".equals(action);
+        activityService.recordSignals(
+                actor.schoolId(), session.getClassroomId(), actor.userId(),
+                session.getStudentUsername(), session.getStudentName(),
+                hintAction ? 1 : 0,
+                risk.shouldPivot() ? 1 : 0,
+                0,
+                risk.shouldPivot() ? null : replyResult.weakTopic(),
+                5
         );
 
         if (risk.riskScore() >= 60 && context != null && context.teacherId() != null) {
@@ -239,8 +305,21 @@ public class TutorChatService {
                 toMessageView(userMsg),
                 toMessageView(assistantMsg),
                 gamificationService.toView(progress),
-                risk.warning()
+                risk.warning(),
+                fromCache
         );
+    }
+
+    private String toCompactImageDataUrl(String imageBase64, String mimeType) {
+        if (imageBase64 == null || imageBase64.isBlank() || imageBase64.length() > MAX_IMAGE_DATA_URL_CHARS) {
+            return null;
+        }
+        String trimmed = imageBase64.trim();
+        if (trimmed.startsWith("data:")) {
+            return trimmed;
+        }
+        String mime = (mimeType != null && !mimeType.isBlank()) ? mimeType.trim() : "image/png";
+        return "data:" + mime + ";base64," + trimmed;
     }
 
     @Transactional
@@ -300,6 +379,14 @@ public class TutorChatService {
                 actor.schoolId(), message.getClassroomId(), actor.userId(), studentUsername, studentName, correct
         );
         int xpEarned = Math.max(0, after.getXp() - xpBefore);
+
+        String activityTopic = (quiz.topic() != null && !quiz.topic().isBlank())
+                ? quiz.topic()
+                : message.getWeakTopic();
+        activityService.recordSignals(
+                actor.schoolId(), message.getClassroomId(), actor.userId(), studentUsername, studentName,
+                0, 0, correct ? 1 : 0, activityTopic, correct ? 20 : 0
+        );
 
         boolean reviewItemAdded = false;
         if (!correct) {
@@ -362,7 +449,8 @@ public class TutorChatService {
                 s.getMode(),
                 s.getTurnCount(),
                 s.getCreatedAt(),
-                s.getUpdatedAt()
+                s.getUpdatedAt(),
+                s.isStoryMode()
         );
     }
 
@@ -386,7 +474,10 @@ public class TutorChatService {
                 m.getFeedback(),
                 m.isQuizAnswered(),
                 m.getQuizCorrect(),
-                m.getCreatedAt()
+                m.getCreatedAt(),
+                m.isPivoted(),
+                m.getRiskWarning(),
+                m.getImageDataUrl()
         );
     }
 

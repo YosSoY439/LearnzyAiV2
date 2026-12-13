@@ -80,13 +80,14 @@ public class GeminiTutorClient {
             String imageMimeType,
             List<Citation> citations,
             boolean shouldPivot,
-            int nextTurnNumber
+            int nextTurnNumber,
+            boolean storyMode
     ) {
         boolean includeQuickQuiz = "QUICK_QUIZ".equalsIgnoreCase(actionType)
                 || (!shouldPivot && nextTurnNumber > 0 && nextTurnNumber % 2 == 0);
 
         String systemPrompt = promptBuilder.buildSystemPrompt(
-                context, studentInterests, actionType, citations, shouldPivot, includeQuickQuiz
+                context, studentInterests, actionType, citations, shouldPivot, includeQuickQuiz, storyMode
         );
         String userPrompt = promptBuilder.buildConversationPrompt(
                 history, userMessage, studentName, studentUsername
@@ -107,8 +108,41 @@ public class GeminiTutorClient {
         }
 
         return buildDeterministicFallback(
-                context, userMessage, studentInterests, actionType, citations, shouldPivot, includeQuickQuiz
+                context, userMessage, studentInterests, actionType, citations, shouldPivot, includeQuickQuiz, storyMode, nextTurnNumber
         );
+    }
+
+    /** Transcribes a page image via Gemini Vision. Returns empty string when no key is configured or on any failure. */
+    public String transcribePage(String imageBase64, String mimeType) {
+        if (apiKey.isBlank() || imageBase64 == null || imageBase64.isBlank()) {
+            return "";
+        }
+        String clean = imageBase64.contains(",") ? imageBase64.substring(imageBase64.indexOf(',') + 1) : imageBase64;
+        String mime = (mimeType != null && !mimeType.isBlank()) ? mimeType : "image/png";
+        String prompt = "Transcribe all text in this image verbatim (Thai and mathematical notation included). "
+                + "Output only the transcribed text, without commentary or markdown fences.";
+        List<String> models = new ArrayList<>();
+        models.add(primaryModel);
+        if (fallbackModel != null && !fallbackModel.isBlank() && !fallbackModel.equals(primaryModel)) {
+            models.add(fallbackModel);
+        }
+        for (String model : models) {
+            try {
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("contents", List.of(Map.of("role", "user", "parts", List.of(
+                        Map.of("text", prompt),
+                        Map.of("inline_data", Map.of("mime_type", mime, "data", clean))
+                )))); 
+                body.put("generationConfig", Map.of("temperature", 0.0));
+                String raw = invokeGeminiEndpoint(model, body);
+                if (raw != null && !raw.isBlank()) {
+                    return stripCodeFences(raw);
+                }
+            } catch (Exception ex) {
+                log.warn("Gemini OCR call failed on model {}: {}", model, ex.getMessage());
+            }
+        }
+        return "";
     }
 
     public String generateDraftFeedback(DraftFeedbackRequest req) {
@@ -311,7 +345,9 @@ public class GeminiTutorClient {
             String actionType,
             List<Citation> citations,
             boolean shouldPivot,
-            boolean includeQuickQuiz
+            boolean includeQuickQuiz,
+            boolean storyMode,
+            int nextTurnNumber
     ) {
         String topic = inferTopic(userMessage, context);
         String subject = (context != null && context.subject() != null && !context.subject().isBlank())
@@ -344,7 +380,35 @@ public class GeminiTutorClient {
             );
         }
 
-        if ("HINT".equalsIgnoreCase(actionType)) {
+        if (storyMode) {
+            String hero = (context != null && context.avatarKey() != null && !context.avatarKey().isBlank())
+                    ? context.avatarKey().trim()
+                    : "นักผจญภัยน้อย";
+            reply.append("[ตอนที่ ").append(Math.max(1, nextTurnNumber)).append(": นิทานผจญภัยของ ").append(hero).append("]\n");
+            reply.append("ณ เมืองแห่งความรู้ ==ภารกิจผจญภัย== ของเรามาถึงด่านเรื่อง ==").append(topic)
+                    .append("== แล้ว เส้นทางข้างหน้ามีให้เลือก 2 ทาง: ทางแรกคือสังเกตสิ่งที่โจทย์บอกก่อน ทางที่สองคือหาหลักการของวิชา")
+                    .append(subject).append(" มาไขปริศนา\n\n");
+        }
+
+        if ("HINT_MORE".equalsIgnoreCase(actionType)) {
+            reply.append("ได้เลยครับ ขอ ==คำใบ้เพิ่ม== อีกหนึ่งระดับสำหรับเรื่อง ==").append(topic).append("== (ยังไม่เฉลยคำตอบสุดท้ายนะครับ):\n");
+            reply.append("- ลองเขียนสิ่งที่โจทย์ ==กำหนดให้== และสิ่งที่ ==ต้องการหา== แยกเป็น 2 คอลัมน์ก่อน\n");
+            reply.append("- แล้วถามตัวเองว่ากฎหรือความสัมพันธ์ใดของวิชา").append(subject).append("เชื่อมสองคอลัมน์นี้เข้าด้วยกันได้\n");
+        } else if ("ANALOGY_MORE".equalsIgnoreCase(actionType)) {
+            reply.append("มาลองดู ==อุปมาเพิ่มเติม== ที่ใกล้ตัวขึ้นสำหรับเรื่อง ==").append(topic).append("== กันครับ:\n");
+            if (interestText != null) {
+                reply.append("ลองนึกถึงเรื่อง ").append(interestText)
+                        .append(" เหมือนทีมที่ต้องวางแผนทีละบทบาท แต่ละปัจจัยในเรื่องนี้คือผู้เล่นที่ส่งผลต่อผลลัพธ์ของเกม และ ==กฎกติกา== คือหลักการของบทเรียน\n");
+            } else {
+                reply.append("ลองนึกถึงการจัดโต๊ะอาหาร: แต่ละปัจจัยคือจานแต่ละใบ และ ==กฎกติกา== คือหลักการที่บอกว่าต้องวางอย่างไรให้พอดี\n");
+            }
+            reply.append("จากนั้นลองจับคู่ว่าส่วนไหนของอุปมาตรงกับ ==ตัวแปรสำคัญ== ในโจทย์\n");
+        } else if ("SIMPLER_EXPLAIN".equalsIgnoreCase(actionType)) {
+            reply.append("ขออธิบายใหม่ให้ ==ง่ายขึ้น== ทีละขั้นสำหรับเรื่อง ==").append(topic).append("== นะครับ:\n");
+            reply.append("ขั้นที่ 1: บอกให้ได้ก่อนว่าโจทย์อยากรู้อะไร\n");
+            reply.append("ขั้นที่ 2: หยิบข้อมูลที่โจทย์ให้มาเรียงเป็นรายการสั้นๆ\n");
+            reply.append("ขั้นที่ 3: เลือก ==หลักการหลัก== ของวิชา").append(subject).append(" ที่เชื่อมข้อมูลกับสิ่งที่ถามเข้าด้วยกัน\n");
+        } else if ("HINT".equalsIgnoreCase(actionType)) {
             reply.append("ขอใบ้เบาๆ สำหรับเรื่อง ==").append(topic).append("== นะครับ:\n");
             reply.append("- เริ่มจากตรวจสอบ ==เงื่อนไขหลักของโจทย์== และหน่วยวัดให้สอดคล้องกันก่อน\n");
             reply.append("- จากนั้นเชื่อมโยงเข้ากับ ==หลักการแกนกลาง== ของวิชา").append(subject).append("\n");

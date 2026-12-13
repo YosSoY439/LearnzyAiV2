@@ -7,6 +7,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import th.ac.mju.itsci.learnzy.tutor.dto.TutorDtos.DraftFeedbackRequest;
 import th.ac.mju.itsci.learnzy.tutor.dto.TutorDtos.DraftFeedbackResponse;
+import th.ac.mju.itsci.learnzy.tutor.dto.TutorDtos.OcrPageRequest;
+import th.ac.mju.itsci.learnzy.tutor.dto.TutorDtos.OcrPageResponse;
 import th.ac.mju.itsci.learnzy.tutor.exception.ApiException;
 import th.ac.mju.itsci.learnzy.tutor.security.TutorAuthHelper;
 import th.ac.mju.itsci.learnzy.tutor.service.GeminiTutorClient;
@@ -34,5 +36,17 @@ public class TutorInternalController {
         }
         String feedback = geminiTutorClient.generateDraftFeedback(body);
         return new DraftFeedbackResponse(feedback);
+    }
+
+    @PostMapping("/ocr-page")
+    public OcrPageResponse ocrPage(
+            @RequestBody(required = false) OcrPageRequest body,
+            HttpServletRequest request
+    ) {
+        authHelper.requireInternalGatewaySecret(request);
+        if (body == null || body.imageBase64() == null || body.imageBase64().isBlank()) {
+            return new OcrPageResponse("");
+        }
+        return new OcrPageResponse(geminiTutorClient.transcribePage(body.imageBase64(), body.mimeType()));
     }
 }

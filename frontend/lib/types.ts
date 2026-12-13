@@ -20,6 +20,7 @@ export interface AuthUser {
   gradeLevel: string | null;
   interests: string | null;
   status: AccountStatus;
+  avatarUrl?: string | null;
   createdAt?: string;
 }
 

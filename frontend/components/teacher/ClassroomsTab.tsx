@@ -57,10 +57,57 @@ import type {
   UpdateMaterialRequest,
 } from "@/lib/learning-types";
 import type { AcademicTerm, AuthUser, CurriculumPreset } from "@/lib/types";
+import {
+  PERSONA_PRESETS,
+  getPersonaAsset,
+  getPersonaPreset,
+} from "@/lib/personas";
 import { useToast } from "@/components/Providers";
 import { EmptyState, Modal } from "@/components/ui";
 
 type DetailSection = "overview" | "members" | "units" | "materials" | "chat";
+
+function extractionMethodBadge(method?: string | null) {
+  const key = (method || "NONE").trim().toUpperCase();
+  switch (key) {
+    case "PDF_TEXT":
+      return (
+        <span className="inline-flex items-center rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-inset ring-sky-200">
+          สกัด PDF
+        </span>
+      );
+    case "GEMINI_OCR":
+      return (
+        <span className="inline-flex items-center rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700 ring-1 ring-inset ring-violet-200">
+          Gemini OCR
+        </span>
+      );
+    case "IMAGE_OCR":
+      return (
+        <span className="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+          OCR รูปภาพ
+        </span>
+      );
+    case "PLAIN_TEXT":
+      return (
+        <span className="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
+          ข้อความ
+        </span>
+      );
+    case "NONE":
+      return (
+        <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-inset ring-slate-200">
+          ไฟล์แนบ
+        </span>
+      );
+    default:
+      return (
+        <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-inset ring-slate-200">
+          {method}
+        </span>
+      );
+  }
+}
 
 const EMPTY_CLASSROOM_FORM = {
   termId: "",
@@ -81,6 +128,7 @@ const EMPTY_CLASSROOM_FORM = {
 const EMPTY_PERSONA_FORM = {
   name: "",
   avatarEmoji: "🦉",
+  avatarKey: "",
   personaStyle: "",
   systemInstruction: "",
   isDefault: false,
@@ -415,6 +463,7 @@ export function ClassroomsTab({ teacher }: { teacher: AuthUser }) {
       const payload: PersonaRequest = {
         name: personaForm.name.trim(),
         avatarEmoji: personaForm.avatarEmoji.trim() || "🦉",
+        avatarKey: personaForm.avatarKey.trim() || null,
         personaStyle: personaForm.personaStyle.trim() || null,
         systemInstruction: personaForm.systemInstruction.trim() || null,
         isDefault: personaForm.isDefault,
@@ -921,6 +970,23 @@ export function ClassroomsTab({ teacher }: { teacher: AuthUser }) {
     return map;
   }, [unitsQuery.data]);
 
+  const personaMap = useMemo(() => {
+    const map = new Map<number, PersonaView>();
+    for (const p of personasQuery.data ?? []) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [personasQuery.data]);
+
+  const selectedClassroomPersona = useMemo(() => {
+    if (!selectedClassroom?.personaId) return null;
+    return personaMap.get(selectedClassroom.personaId) ?? null;
+  }, [selectedClassroom?.personaId, personaMap]);
+
+  const selectedClassroomPersonaAsset = getPersonaAsset(
+    selectedClassroomPersona?.avatarKey
+  );
+
   const approvedMemberIdSet = useMemo(
     () => new Set(approvedMembers.map((m) => m.studentId)),
     [approvedMembers]
@@ -1080,6 +1146,12 @@ export function ClassroomsTab({ teacher }: { teacher: AuthUser }) {
               {filteredClassrooms.map((c) => {
                 const active = c.id === selectedClassroomId;
                 const term = c.termId ? termMap.get(c.termId) : undefined;
+                const assignedPersona = c.personaId
+                  ? personaMap.get(c.personaId)
+                  : undefined;
+                const assignedPersonaAsset = getPersonaAsset(
+                  assignedPersona?.avatarKey
+                );
                 return (
                   <button
                     key={c.id}
@@ -1092,13 +1164,23 @@ export function ClassroomsTab({ teacher }: { teacher: AuthUser }) {
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-slate-900">
-                          {c.name}
-                        </p>
-                        <p className="mt-0.5 truncate text-xs text-slate-600">
-                          {c.subject} · {c.gradeLevel}
-                        </p>
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        {assignedPersonaAsset ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={assignedPersonaAsset}
+                            alt={c.personaName || assignedPersona?.name || "AI Persona"}
+                            className="h-9 w-9 shrink-0 rounded-full border border-indigo-200 bg-indigo-50/60 object-contain p-0.5"
+                          />
+                        ) : null}
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-bold text-slate-900">
+                            {c.name}
+                          </p>
+                          <p className="mt-0.5 truncate text-xs text-slate-600">
+                            {c.subject} · {c.gradeLevel}
+                          </p>
+                        </div>
                       </div>
                       <span
                         className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -1118,6 +1200,23 @@ export function ClassroomsTab({ teacher }: { teacher: AuthUser }) {
                       {term ? (
                         <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">
                           เทอม {term.termNo}/{term.yearLabel}
+                        </span>
+                      ) : null}
+                      {c.personaName ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700">
+                          {assignedPersonaAsset ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={assignedPersonaAsset}
+                              alt={c.personaName}
+                              className="h-3.5 w-3.5 rounded-full bg-white object-contain"
+                            />
+                          ) : (
+                            <Bot className="h-3 w-3" />
+                          )}
+                          <span className="max-w-[110px] truncate">
+                            {c.personaName}
+                          </span>
                         </span>
                       ) : null}
                       {c.pendingMemberCount > 0 ? (
@@ -1162,8 +1261,21 @@ export function ClassroomsTab({ teacher }: { teacher: AuthUser }) {
                         {selectedClassroom.gradeLevel}
                       </span>
                       {selectedClassroom.personaName ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">
-                          <Bot className="h-3 w-3" />
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                          {selectedClassroomPersonaAsset ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={selectedClassroomPersonaAsset}
+                              alt={selectedClassroom.personaName}
+                              className="h-5 w-5 rounded-full bg-white object-contain ring-1 ring-indigo-200"
+                            />
+                          ) : selectedClassroomPersona?.avatarEmoji ? (
+                            <span className="text-sm leading-none">
+                              {selectedClassroomPersona.avatarEmoji}
+                            </span>
+                          ) : (
+                            <Bot className="h-3 w-3" />
+                          )}
                           {selectedClassroom.personaName}
                         </span>
                       ) : null}
@@ -1711,6 +1823,7 @@ export function ClassroomsTab({ teacher }: { teacher: AuthUser }) {
                                         {unit.title}
                                       </span>
                                     ) : null}
+                                    {extractionMethodBadge(m.extractionMethod)}
                                   </div>
                                   <p className="mt-1 text-[11px] text-slate-500">
                                     {m.fileName} · {formatFileSize(m.fileSize)}
@@ -2597,10 +2710,64 @@ export function ClassroomsTab({ teacher }: { teacher: AuthUser }) {
                 </button>
               ) : null}
             </div>
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label className="block text-[11px] font-semibold text-slate-700">
+                  เลือกรูปตัวละคร AI Tutor (8-Persona Avatar)
+                </label>
+                {personaForm.avatarKey ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPersonaForm({ ...personaForm, avatarKey: "" })
+                    }
+                    className="text-[11px] font-medium text-slate-500 hover:text-rose-600"
+                  >
+                    ล้างรูปตัวละคร
+                  </button>
+                ) : null}
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {PERSONA_PRESETS.map((preset) => {
+                  const selected =
+                    personaForm.avatarKey.trim().toLowerCase() === preset.key;
+                  return (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      onClick={() =>
+                        setPersonaForm({
+                          ...personaForm,
+                          avatarKey: preset.key,
+                        })
+                      }
+                      className={`flex flex-col items-center rounded-xl border p-2.5 text-center transition ${
+                        selected
+                          ? "border-teal-500 bg-teal-50/80 shadow-2xs ring-1 ring-teal-500/30"
+                          : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60"
+                      }`}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={preset.asset}
+                        alt={preset.label}
+                        className="h-11 w-11 rounded-full bg-white object-contain p-0.5 ring-1 ring-slate-200"
+                      />
+                      <span className="mt-1.5 text-[11px] font-bold text-slate-900">
+                        {preset.label}
+                      </span>
+                      <span className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-slate-500">
+                        {preset.description}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                  อิโมจิ
+                  อิโมจิสำรอง
                 </label>
                 <input
                   value={personaForm.avatarEmoji}
@@ -2696,63 +2863,86 @@ export function ClassroomsTab({ teacher }: { teacher: AuthUser }) {
                 ยังไม่มี AI Persona ที่สร้างไว้
               </p>
             ) : (
-              (personasQuery.data ?? []).map((p) => (
-                <div
-                  key={p.id}
-                  className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-slate-200 p-3 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-base">{p.avatarEmoji || "🦉"}</span>
-                      <p className="font-bold text-slate-900">{p.name}</p>
-                      {p.isDefault ? (
-                        <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-700">
-                          ค่าเริ่มต้น
-                        </span>
-                      ) : null}
+              (personasQuery.data ?? []).map((p) => {
+                const avatarAsset = getPersonaAsset(p.avatarKey);
+                const preset = getPersonaPreset(p.avatarKey);
+                return (
+                  <div
+                    key={p.id}
+                    className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-200 p-3 text-xs"
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      {avatarAsset ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={avatarAsset}
+                          alt={p.name}
+                          className="h-11 w-11 shrink-0 rounded-full border border-slate-200 bg-white object-contain p-0.5"
+                        />
+                      ) : (
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-lg">
+                          {p.avatarEmoji || "🦉"}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-bold text-slate-900">{p.name}</p>
+                          {preset ? (
+                            <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                              {preset.label}
+                            </span>
+                          ) : null}
+                          {p.isDefault ? (
+                            <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-700">
+                              ค่าเริ่มต้น
+                            </span>
+                          ) : null}
+                        </div>
+                        {p.personaStyle ? (
+                          <p className="mt-1 text-slate-600">
+                            สไตล์: {p.personaStyle}
+                          </p>
+                        ) : null}
+                        {p.systemInstruction ? (
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            {p.systemInstruction}
+                          </p>
+                        ) : null}
+                      </div>
                     </div>
-                    {p.personaStyle ? (
-                      <p className="mt-1 text-slate-600">
-                        สไตล์: {p.personaStyle}
-                      </p>
-                    ) : null}
-                    {p.systemInstruction ? (
-                      <p className="mt-0.5 text-[11px] text-slate-500">
-                        {p.systemInstruction}
-                      </p>
-                    ) : null}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPersona(p);
+                          setPersonaForm({
+                            name: p.name,
+                            avatarEmoji: p.avatarEmoji || "🦉",
+                            avatarKey: p.avatarKey || "",
+                            personaStyle: p.personaStyle || "",
+                            systemInstruction: p.systemInstruction || "",
+                            isDefault: p.isDefault,
+                          });
+                        }}
+                        className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        แก้ไข
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`ลบ AI Persona "${p.name}"?`)) {
+                            deletePersonaMutation.mutate(p.id);
+                          }
+                        }}
+                        className="rounded-lg border border-rose-200 px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50"
+                      >
+                        ลบ
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingPersona(p);
-                        setPersonaForm({
-                          name: p.name,
-                          avatarEmoji: p.avatarEmoji || "🦉",
-                          personaStyle: p.personaStyle || "",
-                          systemInstruction: p.systemInstruction || "",
-                          isDefault: p.isDefault,
-                        });
-                      }}
-                      className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      แก้ไข
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (window.confirm(`ลบ AI Persona "${p.name}"?`)) {
-                          deletePersonaMutation.mutate(p.id);
-                        }
-                      }}
-                      className="rounded-lg border border-rose-200 px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50"
-                    >
-                      ลบ
-                    </button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

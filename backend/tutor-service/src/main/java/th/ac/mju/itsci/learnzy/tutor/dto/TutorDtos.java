@@ -2,6 +2,7 @@ package th.ac.mju.itsci.learnzy.tutor.dto;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 public final class TutorDtos {
 
@@ -14,7 +15,8 @@ public final class TutorDtos {
             Long assignmentId,
             String title,
             String mode,
-            String studentName
+            String studentName,
+            Boolean storyMode
     ) {
     }
 
@@ -31,7 +33,8 @@ public final class TutorDtos {
             String mode,
             int turnCount,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            boolean storyMode
     ) {
     }
 
@@ -71,7 +74,10 @@ public final class TutorDtos {
             String feedback,
             boolean quizAnswered,
             Boolean quizCorrect,
-            Instant createdAt
+            Instant createdAt,
+            boolean pivoted,
+            String riskWarning,
+            String imageDataUrl
     ) {
     }
 
@@ -92,7 +98,8 @@ public final class TutorDtos {
             Integer turnEditCount,
             Integer turnDurationSeconds,
             Integer turnTabSwitchCount,
-            Integer turnAwaySeconds
+            Integer turnAwaySeconds,
+            Boolean storyMode
     ) {
     }
 
@@ -101,7 +108,8 @@ public final class TutorDtos {
             ChatMessageView userMessage,
             ChatMessageView assistantMessage,
             StudentProgressView progress,
-            String warning
+            String warning,
+            boolean fromCache
     ) {
     }
 
@@ -242,7 +250,16 @@ public final class TutorDtos {
             int correctQuizzes,
             int maxRiskScore,
             int highRiskTurns,
-            int messageCount
+            int messageCount,
+            long activeSeconds,
+            int pasteCount,
+            int editCount,
+            int deleteCount,
+            int tabSwitchCount,
+            int hintRequestCount,
+            int cheatAlertCount,
+            int selfSolvedCount,
+            Map<String, Integer> progressByTopic
     ) {
     }
 
@@ -353,7 +370,50 @@ public final class TutorDtos {
             String personaInstruction,
             List<LearningMaterialSnippet> materials,
             String assignmentTitle,
-            String assignmentInstructions
+            String assignmentInstructions,
+            String avatarKey
     ) {
+    }
+
+    public record StoryModeRequest(Boolean storyMode) {
+    }
+
+    public record ActivityHeartbeatRequest(
+            Long classroomId,
+            String studentName,
+            Long activeSecondsDelta,
+            Integer pasteDelta,
+            Integer editDelta,
+            Integer deleteDelta,
+            Integer tabSwitchDelta,
+            Integer hintDelta,
+            Integer cheatDelta,
+            Integer selfSolvedDelta,
+            Map<String, Integer> progressByTopic
+    ) {
+    }
+
+    public record StudentActivityView(
+            Long classroomId,
+            Long studentId,
+            String studentUsername,
+            String studentName,
+            long activeSeconds,
+            int pasteCount,
+            int editCount,
+            int deleteCount,
+            int tabSwitchCount,
+            int hintRequestCount,
+            int cheatAlertCount,
+            int selfSolvedCount,
+            Map<String, Integer> progressByTopic,
+            Instant lastActiveAt
+    ) {
+    }
+
+    public record OcrPageRequest(String imageBase64, String mimeType, Integer pageNumber) {
+    }
+
+    public record OcrPageResponse(String text) {
     }
 }

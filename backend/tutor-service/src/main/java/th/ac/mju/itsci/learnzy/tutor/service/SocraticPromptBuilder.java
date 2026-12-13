@@ -22,7 +22,8 @@ public class SocraticPromptBuilder {
             String actionType,
             List<Citation> citations,
             boolean shouldPivot,
-            boolean includeQuickQuiz
+            boolean includeQuickQuiz,
+            boolean storyMode
     ) {
         StringBuilder sb = new StringBuilder();
         sb.append("คุณคือ LearnZy AI Socratic Tutor ติวเตอร์ประจำโรงเรียนที่สอนภาษาไทยอย่างเป็นกันเอง ชัดเจน และเน้นให้ผู้เรียนคิดเป็นด้วยตัวเอง\n\n");
@@ -100,6 +101,19 @@ public class SocraticPromptBuilder {
 
         if (actionType != null && !actionType.isBlank()) {
             sb.append("\nโหมดคำสั่งจากนักเรียน: ").append(actionType).append("\n");
+            String scaffold = scaffoldInstruction(actionType);
+            if (scaffold != null) {
+                sb.append(scaffold).append("\n");
+            }
+        }
+
+        if (storyMode) {
+            sb.append("\n[โหมดนิทานผจญภัย (Story Mode) เปิดอยู่]: เล่าบทเรียนเป็นเรื่องราวผจญภัยเชิงโต้ตอบ มีตัวละคร ฉาก และภารกิจที่ต้องใช้ความรู้จากบทเรียนแก้ปัญหา ")
+                    .append("แบ่งเรื่องเป็นฉากสั้นๆ ทีละตอน จบแต่ละตอนด้วยทางเลือกหรือภารกิจให้นักเรียนตัดสินใจ ")
+                    .append("โดยยังคงสาระวิชาการถูกต้องและห้ามเฉลยคำตอบสุดท้ายตรงๆ\n");
+            if (context != null && context.avatarKey() != null && !context.avatarKey().isBlank()) {
+                sb.append("- ให้ตัวเอกของเรื่องมีหน้าตา/บุคลิกตามอวตารของนักเรียน: ").append(context.avatarKey()).append("\n");
+            }
         }
 
         sb.append("\nตอบกลับเป็น JSON object เท่านั้น (ห้ามใส่ markdown code fence ครอบ) ตามโครงสร้างนี้:\n");
@@ -115,6 +129,18 @@ public class SocraticPromptBuilder {
         sb.append("}\n");
 
         return sb.toString();
+    }
+
+    public static String scaffoldInstruction(String actionType) {
+        if (actionType == null) {
+            return null;
+        }
+        return switch (actionType.trim().toUpperCase()) {
+            case "HINT_MORE" -> "คำสั่งเฉพาะรอบนี้: นักเรียนขอ 'คำใบ้เพิ่ม' ให้ใบ้เพิ่มอีกหนึ่งระดับจากรอบก่อน (เจาะจงขึ้นแต่ยังไม่เฉลยคำตอบสุดท้าย)";
+            case "ANALOGY_MORE" -> "คำสั่งเฉพาะรอบนี้: นักเรียนขอ 'อุปมาเพิ่ม' ให้ยกอุปมาอุปไมยใหม่ที่ใกล้ตัวและตรงกับความสนใจของนักเรียนมากขึ้น พร้อมโยงกลับมาที่หลักการ";
+            case "SIMPLER_EXPLAIN" -> "คำสั่งเฉพาะรอบนี้: นักเรียนขอ 'อธิบายให้ง่ายกว่าเดิม' ให้อธิบายใหม่เป็นขั้นตอนสั้นๆ ภาษาง่ายมาก ทีละก้าว โดยไม่เฉลยคำตอบสุดท้าย";
+            default -> null;
+        };
     }
 
     public String buildConversationPrompt(

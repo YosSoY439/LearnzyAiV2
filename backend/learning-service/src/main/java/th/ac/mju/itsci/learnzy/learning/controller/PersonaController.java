@@ -17,11 +17,19 @@ import th.ac.mju.itsci.learnzy.learning.repository.ClassroomRepository;
 import th.ac.mju.itsci.learnzy.learning.security.LearningAuthHelper;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @RestController
 @RequestMapping("/api/learning/personas")
 public class PersonaController {
+
+    public static final String DEFAULT_AVATAR_KEY = "calm";
+    public static final Set<String> VALID_AVATAR_KEYS = Set.of(
+            "calm", "experimenter", "explorer", "gamer",
+            "logic", "mentor", "positive", "storyteller"
+    );
 
     private final LearningAuthHelper authHelper;
     private final AiPersonaRepository personaRepository;
@@ -64,6 +72,7 @@ public class PersonaController {
         persona.setPersonaStyle(trimToNull(body.personaStyle()));
         persona.setSystemInstruction(trimToNull(body.systemInstruction()));
         persona.setAvatarEmoji(trimToNull(body.avatarEmoji()));
+        persona.setAvatarKey(normalizeAvatarKey(body.avatarKey()));
         persona.setDefault(Boolean.TRUE.equals(body.isDefault()));
 
         AiPersona saved = personaRepository.save(persona);
@@ -94,6 +103,9 @@ public class PersonaController {
             }
             if (body.avatarEmoji() != null) {
                 persona.setAvatarEmoji(trimToNull(body.avatarEmoji()));
+            }
+            if (body.avatarKey() != null) {
+                persona.setAvatarKey(normalizeAvatarKey(body.avatarKey()));
             }
             if (body.isDefault() != null) {
                 persona.setDefault(body.isDefault());
@@ -128,6 +140,20 @@ public class PersonaController {
         }
     }
 
+    public static String normalizeAvatarKey(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_AVATAR_KEY;
+        }
+        String normalized = raw.trim().toLowerCase(Locale.ROOT);
+        if (!VALID_AVATAR_KEYS.contains(normalized)) {
+            throw ApiException.badRequest(
+                    "INVALID_AVATAR_KEY",
+                    "Invalid avatarKey '" + raw.trim() + "'. Valid keys: " + String.join(", ", VALID_AVATAR_KEYS)
+            );
+        }
+        return normalized;
+    }
+
     private static String trimToNull(String value) {
         if (value == null) return null;
         String trimmed = value.trim();
@@ -143,6 +169,7 @@ public class PersonaController {
                 p.getPersonaStyle(),
                 p.getSystemInstruction(),
                 p.getAvatarEmoji(),
+                p.getAvatarKey() == null || p.getAvatarKey().isBlank() ? DEFAULT_AVATAR_KEY : p.getAvatarKey(),
                 p.isDefault(),
                 p.getCreatedAt()
         );

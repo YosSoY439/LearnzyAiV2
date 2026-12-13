@@ -14,6 +14,7 @@ public final class LearningDtos {
             String personaStyle,
             String systemInstruction,
             String avatarEmoji,
+            String avatarKey,
             Boolean isDefault
     ) {}
 
@@ -25,6 +26,7 @@ public final class LearningDtos {
             String personaStyle,
             String systemInstruction,
             String avatarEmoji,
+            String avatarKey,
             boolean isDefault,
             Instant createdAt
     ) {}
@@ -149,6 +151,7 @@ public final class LearningDtos {
             String contentType,
             long fileSize,
             int pageCount,
+            String extractionMethod,
             boolean studentReadable,
             boolean studentDownloadable,
             boolean canRead,
@@ -317,6 +320,7 @@ public final class LearningDtos {
             String personaName,
             String personaStyle,
             String personaInstruction,
+            String avatarKey,
             List<InternalMaterialContext> materials,
             String assignmentTitle,
             String assignmentInstructions

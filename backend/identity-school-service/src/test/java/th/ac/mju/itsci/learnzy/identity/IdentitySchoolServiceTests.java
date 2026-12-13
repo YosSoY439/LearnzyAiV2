@@ -434,6 +434,77 @@ class IdentitySchoolServiceTests {
                 .andExpect(jsonPath("$.code").value("SCHOOL_SUSPENDED"));
     }
 
+    @Test
+    void updateAvatarShouldPersistValidateAndClear() throws Exception {
+        // Requires authentication
+        mockMvc.perform(put("/api/auth/avatar")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("avatarUrl", "data:image/png;base64,iVBORw0KGgo="))))
+                .andExpect(status().isUnauthorized());
+
+        String sysAdminToken = login("sysadmin", "Admin@1234");
+        String pngAvatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        String upperCaseWebpAvatar = "DATA:IMAGE/WEBP;BASE64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+
+        // Set valid PNG avatar and verify persistence on GET /api/auth/me
+        mockMvc.perform(put("/api/auth/avatar")
+                        .header("Authorization", "Bearer " + sysAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("avatarUrl", pngAvatar))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.avatarUrl").value(pngAvatar));
+
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + sysAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.avatarUrl").value(pngAvatar));
+
+        // Case-insensitive WEBP prefix is accepted
+        mockMvc.perform(put("/api/auth/avatar")
+                        .header("Authorization", "Bearer " + sysAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("avatarUrl", "  " + upperCaseWebpAvatar + "  "))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.avatarUrl").value(upperCaseWebpAvatar));
+
+        // Reject invalid scheme / disallowed MIME types with 400 INVALID_AVATAR
+        for (String invalid : List.of(
+                "https://example.com/avatar.png",
+                "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+                "data:text/html;base64,PHNjcmlwdD48L3NjcmlwdD4=",
+                "not-a-data-url"
+        )) {
+            mockMvc.perform(put("/api/auth/avatar")
+                            .header("Authorization", "Bearer " + sysAdminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of("avatarUrl", invalid))))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_AVATAR"));
+        }
+
+        // Reject oversized (> 350,000 chars) data URL with 400 INVALID_AVATAR
+        String oversized = "data:image/jpeg;base64," + "A".repeat(350_000);
+        mockMvc.perform(put("/api/auth/avatar")
+                        .header("Authorization", "Bearer " + sysAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("avatarUrl", oversized))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_AVATAR"));
+
+        // Blank clears avatarUrl to null and persists on GET /api/auth/me
+        mockMvc.perform(put("/api/auth/avatar")
+                        .header("Authorization", "Bearer " + sysAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("avatarUrl", "   "))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.avatarUrl").doesNotExist());
+
+        mockMvc.perform(get("/api/auth/me")
+                        .header("Authorization", "Bearer " + sysAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.avatarUrl").doesNotExist());
+    }
+
     private String login(String identifier, String password) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)

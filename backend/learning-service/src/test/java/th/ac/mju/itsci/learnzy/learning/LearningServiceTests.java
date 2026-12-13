@@ -1,5 +1,6 @@
 package th.ac.mju.itsci.learnzy.learning;
 
+import com.sun.net.httpserver.HttpServer;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -23,16 +24,21 @@ import th.ac.mju.itsci.learnzy.common.JwtTokenUtil;
 import th.ac.mju.itsci.learnzy.common.Role;
 import th.ac.mju.itsci.learnzy.common.TenantHeaders;
 import th.ac.mju.itsci.learnzy.learning.service.FileStorageService;
+import th.ac.mju.itsci.learnzy.learning.service.MaterialTextExtractor;
+import th.ac.mju.itsci.learnzy.learning.service.TutorOcrClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -123,15 +129,17 @@ class LearningServiceTests {
                         ))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.name").value("ครูฟิสิกส์อวกาศ"))
+                .andExpect(jsonPath("$.avatarKey").value("calm"))
                 .andReturn();
         long personaId = readJson(personaRes).get("id").asLong();
 
         mockMvc.perform(put("/api/learning/personas/" + personaId)
                         .header("Authorization", "Bearer " + s1Teacher)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json(Map.of("personaStyle", "SOCRATIC_GUIDE"))))
+                        .content(json(Map.of("personaStyle", "SOCRATIC_GUIDE", "avatarKey", "Explorer"))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.personaStyle").value("SOCRATIC_GUIDE"));
+                .andExpect(jsonPath("$.personaStyle").value("SOCRATIC_GUIDE"))
+                .andExpect(jsonPath("$.avatarKey").value("explorer"));
 
         // School 2 cannot touch School 1 persona
         mockMvc.perform(put("/api/learning/personas/" + personaId)
@@ -311,6 +319,7 @@ class LearningServiceTests {
                         .header("Authorization", "Bearer " + teacher))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.pageCount").value(2))
+                .andExpect(jsonPath("$.extractionMethod").value("PDF_TEXT"))
                 .andExpect(jsonPath("$.extractedTextPreview").value(org.hamcrest.Matchers.containsString("[หน้า 1]")))
                 .andExpect(jsonPath("$.extractedTextPreview").value(org.hamcrest.Matchers.containsString("Newton Second Law")))
                 .andReturn();
@@ -384,12 +393,186 @@ class LearningServiceTests {
                         .header("Authorization", "Bearer " + teacher))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.fileName").value("summary.md"))
+                .andExpect(jsonPath("$.extractionMethod").value("PLAIN_TEXT"))
                 .andExpect(jsonPath("$.extractedTextPreview").value(org.hamcrest.Matchers.containsString("6.02")));
 
         mockMvc.perform(post("/api/learning/materials/" + materialId + "/reprocess")
                         .header("Authorization", "Bearer " + teacher))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.pageCount").value(1));
+                .andExpect(jsonPath("$.pageCount").value(1))
+                .andExpect(jsonPath("$.extractionMethod").value("PLAIN_TEXT"));
+    }
+
+    @Test
+    void personaAvatarKeyValidationAndClassroomContextPropagation() throws Exception {
+        String teacher = jwt(601L, 6L, Role.TEACHER, "teacher.s6");
+
+        // Invalid avatarKey on create -> 400 INVALID_AVATAR_KEY
+        mockMvc.perform(post("/api/learning/personas")
+                        .header("Authorization", "Bearer " + teacher)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "name", "ครูมังกร",
+                                "avatarKey", "dragon"
+                        ))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_AVATAR_KEY"));
+
+        // Blank avatarKey falls back to "calm"
+        MvcResult blankRes = mockMvc.perform(post("/api/learning/personas")
+                        .header("Authorization", "Bearer " + teacher)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "name", "ครูใจเย็น",
+                                "avatarKey", "   "
+                        ))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.avatarKey").value("calm"))
+                .andReturn();
+        long blankPersonaId = readJson(blankRes).get("id").asLong();
+
+        // Mixed-case valid avatarKey normalizes to lowercase ("storyteller")
+        MvcResult validRes = mockMvc.perform(post("/api/learning/personas")
+                        .header("Authorization", "Bearer " + teacher)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "name", "ครูนักเล่านิทาน",
+                                "personaStyle", "STORYTELLER",
+                                "systemInstruction", "เล่าเรื่องประกอบการสอน",
+                                "avatarKey", "  StoryTeller "
+                        ))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.avatarKey").value("storyteller"))
+                .andReturn();
+        long personaId = readJson(validRes).get("id").asLong();
+
+        // Invalid avatarKey on update -> 400 INVALID_AVATAR_KEY
+        mockMvc.perform(put("/api/learning/personas/" + personaId)
+                        .header("Authorization", "Bearer " + teacher)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("avatarKey", "unknown-key"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_AVATAR_KEY"));
+
+        // Valid update to "mentor"
+        mockMvc.perform(put("/api/learning/personas/" + personaId)
+                        .header("Authorization", "Bearer " + teacher)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("avatarKey", "MENTOR"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.avatarKey").value("mentor"));
+
+        // Blank update falls back to "calm"
+        mockMvc.perform(put("/api/learning/personas/" + blankPersonaId)
+                        .header("Authorization", "Bearer " + teacher)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("avatarKey", ""))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.avatarKey").value("calm"));
+
+        // Create classroom bound to persona and verify InternalClassroomContext returns avatarKey
+        MvcResult clsRes = mockMvc.perform(post("/api/learning/classrooms")
+                        .header("Authorization", "Bearer " + teacher)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "name", "ชีววิทยา ม.4",
+                                "subject", "ชีววิทยา",
+                                "gradeLevel", "ม.4",
+                                "personaId", personaId
+                        ))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long classroomId = readJson(clsRes).get("id").asLong();
+
+        mockMvc.perform(get("/api/learning/internal/classrooms/" + classroomId + "/context")
+                        .header(TenantHeaders.X_GATEWAY_SECRET, GATEWAY_SECRET))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.personaName").value("ครูนักเล่านิทาน"))
+                .andExpect(jsonPath("$.avatarKey").value("mentor"));
+    }
+
+    @Test
+    void ocrExtractionFallbackOfflineAndMockedTutorOcrEndpoint() throws Exception {
+        String teacher = jwt(701L, 7L, Role.TEACHER, "teacher.s7");
+        long classroomId = createClassroom(teacher, "สังคมศึกษา ม.3", "สังคมศึกษา", "ม.3");
+
+        // 1. Offline tutor-service fallback for scanned (blank) PDF & PNG image via MaterialController
+        byte[] scannedPdf = createBlankPdf(2);
+        MockMultipartFile scannedPdfFile = new MockMultipartFile("file", "scanned.pdf", "application/pdf", scannedPdf);
+        mockMvc.perform(multipart("/api/learning/classrooms/" + classroomId + "/materials")
+                        .file(scannedPdfFile)
+                        .param("title", "ใบงานสแกน")
+                        .header("Authorization", "Bearer " + teacher))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.pageCount").value(2))
+                .andExpect(jsonPath("$.extractionMethod").value("NONE"));
+
+        byte[] pngBytes = new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+        MockMultipartFile pngFile = new MockMultipartFile("file", "board.png", "image/png", pngBytes);
+        mockMvc.perform(multipart("/api/learning/classrooms/" + classroomId + "/materials")
+                        .file(pngFile)
+                        .param("title", "รูปกระดาน")
+                        .header("Authorization", "Bearer " + teacher))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.pageCount").value(1))
+                .andExpect(jsonPath("$.extractionMethod").value("NONE"));
+
+        // 2. Mocked tutor-service HTTP server for OCR (scanned PDF, 6-page cap, and image OCR)
+        AtomicInteger ocrCalls = new AtomicInteger(0);
+        HttpServer mockTutor = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        mockTutor.createContext("/api/tutor/internal/ocr-page", exchange -> {
+            String secret = exchange.getRequestHeaders().getFirst(TenantHeaders.X_GATEWAY_SECRET);
+            if (!GATEWAY_SECRET.equals(secret)) {
+                exchange.sendResponseHeaders(403, -1);
+                exchange.close();
+                return;
+            }
+            ocrCalls.incrementAndGet();
+            String reqBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            JsonNode reqJson = objectMapper.readTree(reqBody);
+            int pageNum = reqJson.get("pageNumber").asInt();
+            String mimeType = reqJson.get("mimeType").asString();
+            String respJson = objectMapper.writeValueAsString(Map.of(
+                    "text", "เนื้อหาจาก OCR (" + mimeType + ") หน้า " + pageNum
+            ));
+            byte[] respBytes = respJson.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, respBytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(respBytes);
+            }
+        });
+        mockTutor.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + mockTutor.getAddress().getPort();
+            TutorOcrClient ocrClient = new TutorOcrClient(baseUrl, GATEWAY_SECRET, objectMapper);
+            MaterialTextExtractor extractor = new MaterialTextExtractor(ocrClient);
+
+            // Scanned 2-page PDF -> GEMINI_OCR
+            MaterialTextExtractor.ExtractionResult pdfOcr = extractor.extract(scannedPdf, "scanned.pdf", "application/pdf");
+            assertThat(pdfOcr.extractionMethod()).isEqualTo("GEMINI_OCR");
+            assertThat(pdfOcr.pageCount()).isEqualTo(2);
+            assertThat(pdfOcr.extractedText()).contains("[หน้า 1]").contains("[หน้า 2]").contains("image/png");
+            assertThat(ocrCalls.get()).isEqualTo(2);
+
+            // Scanned 8-page PDF -> capped at 6 OCR pages
+            ocrCalls.set(0);
+            byte[] eightPageBlankPdf = createBlankPdf(8);
+            MaterialTextExtractor.ExtractionResult cappedOcr = extractor.extract(eightPageBlankPdf, "long-scan.pdf", "application/pdf");
+            assertThat(cappedOcr.extractionMethod()).isEqualTo("GEMINI_OCR");
+            assertThat(cappedOcr.pageCount()).isEqualTo(8);
+            assertThat(ocrCalls.get()).isEqualTo(6);
+
+            // Image upload -> IMAGE_OCR
+            ocrCalls.set(0);
+            MaterialTextExtractor.ExtractionResult imgOcr = extractor.extract(pngBytes, "diagram.png", "image/png");
+            assertThat(imgOcr.extractionMethod()).isEqualTo("IMAGE_OCR");
+            assertThat(imgOcr.pageCount()).isEqualTo(1);
+            assertThat(imgOcr.extractedText()).contains("เนื้อหาจาก OCR (image/png)");
+            assertThat(ocrCalls.get()).isEqualTo(1);
+        } finally {
+            mockTutor.stop(0);
+        }
     }
 
     @Test
@@ -624,6 +807,16 @@ class LearningServiceTests {
                     cs.showText(text);
                     cs.endText();
                 }
+            }
+            doc.save(baos);
+            return baos.toByteArray();
+        }
+    }
+
+    private static byte[] createBlankPdf(int pageCount) throws Exception {
+        try (PDDocument doc = new PDDocument(); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            for (int i = 0; i < pageCount; i++) {
+                doc.addPage(new PDPage());
             }
             doc.save(baos);
             return baos.toByteArray();

@@ -206,6 +206,184 @@ export async function authUpload<T>(
   return (parsed ?? undefined) as T;
 }
 
+export interface SseHandlers {
+  onMeta?: (data: unknown) => void;
+  onChunk?: (delta: string) => void;
+  onDone?: (data: unknown) => void;
+  onError?: (err: Error) => void;
+}
+
+function parseSseData(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * POST + อ่าน Server-Sent Events แบบ progressive
+ * Events: `meta` (ข้อมูลเริ่มต้น), `chunk` (ข้อความที่ทยอยมา), `done` (ข้อมูลสรุป), `error`
+ */
+export async function authStreamSse(
+  path: string,
+  body: unknown,
+  handlers: SseHandlers,
+  signal?: AbortSignal
+): Promise<void> {
+  const token = getToken();
+  const headers = new Headers({
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+  });
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  // ถ้ามี onError ให้รายงานผ่าน handler (ไม่ throw ซ้ำ) มิฉะนั้น throw ตามปกติ
+  const fail = (err: Error): void => {
+    if (handlers.onError) {
+      handlers.onError(err);
+      return;
+    }
+    throw err;
+  };
+
+  let res: Response;
+  try {
+    res = await fetch(buildUrl(path), {
+      method: "POST",
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+  } catch (e) {
+    if (signal?.aborted) {
+      throw e instanceof Error ? e : new Error("aborted");
+    }
+    return fail(
+      new ApiClientError(
+        0,
+        "NETWORK_ERROR",
+        "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาตรวจสอบการเชื่อมต่อ"
+      )
+    );
+  }
+
+  if (!res.ok) {
+    if (res.status === 401) clearSession();
+    const text = await res.text().catch(() => "");
+    let parsed: { code?: string; message?: string; error?: string } = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = { message: text };
+      }
+    }
+    return fail(
+      new ApiClientError(
+        res.status,
+        parsed.code || `HTTP_${res.status}`,
+        parsed.message || parsed.error || `เกิดข้อผิดพลาด (${res.status})`
+      )
+    );
+  }
+
+  if (!res.body) {
+    return fail(new ApiClientError(res.status, "NO_STREAM", "เซิร์ฟเวอร์ไม่ส่งสตรีมข้อมูลกลับมา"));
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let finished = false;
+  let streamError: Error | null = null;
+
+  const dispatchFrame = (frame: string) => {
+    let event = "message";
+    const dataLines: string[] = [];
+    for (const rawLine of frame.split("\n")) {
+      const line = rawLine.replace(/\r$/, "");
+      if (!line || line.startsWith(":")) continue;
+      if (line.startsWith("event:")) {
+        event = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).replace(/^ /, ""));
+      }
+    }
+    if (dataLines.length === 0) return;
+    const raw = dataLines.join("\n");
+    switch (event) {
+      case "meta":
+        handlers.onMeta?.(parseSseData(raw));
+        break;
+      case "chunk": {
+        const parsed = parseSseData(raw);
+        let delta = "";
+        if (typeof parsed === "string") {
+          delta = parsed;
+        } else if (parsed && typeof parsed === "object") {
+          const obj = parsed as { delta?: unknown; text?: unknown; content?: unknown };
+          const v = obj.delta ?? obj.text ?? obj.content;
+          delta = typeof v === "string" ? v : "";
+        }
+        if (delta) handlers.onChunk?.(delta);
+        break;
+      }
+      case "done":
+        finished = true;
+        handlers.onDone?.(parseSseData(raw));
+        break;
+      case "error": {
+        const parsed = parseSseData(raw);
+        const msg =
+          typeof parsed === "string"
+            ? parsed
+            : (parsed as { message?: string; error?: string })?.message ||
+              (parsed as { error?: string })?.error ||
+              "เกิดข้อผิดพลาดระหว่างรับข้อมูลสตรีม";
+        finished = true;
+        if (handlers.onError) handlers.onError(new Error(msg));
+        else streamError = new Error(msg);
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      buffer = buffer.replace(/\r\n/g, "\n");
+      let idx: number;
+      while ((idx = buffer.indexOf("\n\n")) !== -1) {
+        const frame = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        dispatchFrame(frame);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) dispatchFrame(buffer.replace(/\r\n/g, "\n"));
+    if (streamError) throw streamError;
+  } catch (e) {
+    if (e === streamError) throw e;
+    if (signal?.aborted) {
+      throw e instanceof Error ? e : new Error("aborted");
+    }
+    if (!finished) {
+      return fail(e instanceof Error ? e : new Error("การเชื่อมต่อสตรีมขัดข้อง"));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export async function authFetchBlob(path: string): Promise<{
   blob: Blob;
   contentType: string;

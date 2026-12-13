@@ -1,6 +1,9 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Noto_Sans_Thai } from "next/font/google";
+import { ClickEffectsLayer } from "@/components/ClickEffectsLayer";
 import { Providers } from "@/components/Providers";
+import { StudyBackdrop } from "@/components/StudyBackdrop";
+import { ThemeSync } from "@/components/ThemeToggle";
 import "./globals.css";
 
 const notoSansThai = Noto_Sans_Thai({
@@ -9,6 +12,12 @@ const notoSansThai = Noto_Sans_Thai({
   variable: "--font-noto-sans-thai",
   display: "swap",
 });
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
 
 export const metadata: Metadata = {
   title: {
@@ -25,8 +34,11 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="th" className={`${notoSansThai.variable} h-full antialiased`}>
-      <body className="min-h-full bg-[#f8faf9] text-slate-900">
+      <body className="min-h-full text-slate-900">
+        <ThemeSync />
+        <StudyBackdrop />
         <Providers>{children}</Providers>
+        <ClickEffectsLayer />
       </body>
     </html>
   );

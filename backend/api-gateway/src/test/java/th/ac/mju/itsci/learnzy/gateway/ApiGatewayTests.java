@@ -11,6 +11,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import th.ac.mju.itsci.learnzy.common.JwtTokenUtil;
 import th.ac.mju.itsci.learnzy.common.Role;
 import th.ac.mju.itsci.learnzy.common.TenantHeaders;
@@ -22,8 +23,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -37,6 +41,8 @@ class ApiGatewayTests {
 
     private static HttpServer mockIdentityServer;
     private static int mockIdentityPort;
+    private static HttpServer mockTutorServer;
+    private static int mockTutorPort;
     private static final Map<String, String> lastCapturedHeaders = new ConcurrentHashMap<>();
 
     @Autowired
@@ -82,12 +88,37 @@ class ApiGatewayTests {
             }
         });
         mockIdentityServer.start();
+
+        mockTutorServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        mockTutorPort = mockTutorServer.getAddress().getPort();
+        mockTutorServer.createContext("/api/tutor/chat/stream", exchange -> {
+            lastCapturedHeaders.clear();
+            exchange.getRequestHeaders().forEach((key, values) -> {
+                if (values != null && !values.isEmpty()) {
+                    lastCapturedHeaders.put(key.toLowerCase(), values.get(0));
+                }
+            });
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream; charset=UTF-8");
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write("event: meta\ndata: {\"conversationId\":42}\n\n".getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                os.write("event: chunk\ndata: {\"text\":\"สวัสดี LearnZy\"}\n\n".getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                os.write("event: done\ndata: {\"finishReason\":\"stop\"}\n\n".getBytes(StandardCharsets.UTF_8));
+                os.flush();
+            }
+        });
+        mockTutorServer.start();
     }
 
     @AfterAll
     static void stopMockDownstream() {
         if (mockIdentityServer != null) {
             mockIdentityServer.stop(0);
+        }
+        if (mockTutorServer != null) {
+            mockTutorServer.stop(0);
         }
     }
 
@@ -97,7 +128,7 @@ class ApiGatewayTests {
         registry.add("learnzy.gateway.secret", () -> TEST_GATEWAY_SECRET);
         registry.add("learnzy.routes.identity", () -> "http://127.0.0.1:" + mockIdentityPort);
         registry.add("learnzy.routes.learning", () -> "http://127.0.0.1:1"); // unreachable port for 503 test
-        registry.add("learnzy.routes.tutor", () -> "http://127.0.0.1:1");
+        registry.add("learnzy.routes.tutor", () -> "http://127.0.0.1:" + mockTutorPort);
         registry.add("learnzy.redis.upstash-url", () -> "");
         registry.add("learnzy.redis.upstash-token", () -> "");
         registry.add("learnzy.ratelimit.api-rpm", () -> "3");
@@ -268,6 +299,38 @@ class ApiGatewayTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok", is(true)));
 
+        assertEquals("identity", lastCapturedHeaders.get("accept-encoding"));
+        assertNull(lastCapturedHeaders.get("cdn-loop"));
+        assertNull(lastCapturedHeaders.get("cf-ray"));
+    }
+
+    @Test
+    void proxyShouldStreamSseFramesWithFlushHeaders() throws Exception {
+        String token = JwtTokenUtil.issueToken(
+                22L, 5L, "student@mju01.ac.th", Role.STUDENT, 1, TEST_AUTH_SECRET, 3600
+        );
+
+        MvcResult asyncResult = mockMvc.perform(post("/api/tutor/chat/stream")
+                        .header("Authorization", "Bearer " + token)
+                        .header("Accept-Encoding", "gzip, br")
+                        .header("cdn-loop", "cloudflare; loops=1")
+                        .header("cf-ray", "stream-cf-ray-001")
+                        .contentType("application/json")
+                        .content("{\"message\":\"อธิบายกฎของนิวตัน\"}"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        MvcResult completed = mockMvc.perform(asyncDispatch(asyncResult))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", startsWith("text/event-stream")))
+                .andExpect(header().string("X-Accel-Buffering", "no"))
+                .andExpect(header().string("Cache-Control", containsString("no-cache")))
+                .andReturn();
+
+        String body = completed.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertTrue(body.contains("event: meta\ndata: {\"conversationId\":42}\n\n"));
+        assertTrue(body.contains("event: chunk\ndata: {\"text\":\"สวัสดี LearnZy\"}\n\n"));
+        assertTrue(body.contains("event: done\ndata: {\"finishReason\":\"stop\"}\n\n"));
         assertEquals("identity", lastCapturedHeaders.get("accept-encoding"));
         assertNull(lastCapturedHeaders.get("cdn-loop"));
         assertNull(lastCapturedHeaders.get("cf-ray"));

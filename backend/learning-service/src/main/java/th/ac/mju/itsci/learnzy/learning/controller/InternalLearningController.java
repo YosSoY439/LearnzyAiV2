@@ -98,6 +98,7 @@ public class InternalLearningController {
                 persona == null ? null : persona.getName(),
                 persona == null ? null : persona.getPersonaStyle(),
                 persona == null ? null : persona.getSystemInstruction(),
+                persona == null ? null : persona.getAvatarKey(),
                 materials,
                 assignmentTitle,
                 assignmentInstructions

@@ -29,6 +29,9 @@ public class AiPersona {
     @Column(name = "avatar_emoji", length = 32)
     private String avatarEmoji;
 
+    @Column(name = "avatar_key", nullable = false, length = 64)
+    private String avatarKey = "calm";
+
     @Column(name = "is_default", nullable = false)
     private boolean isDefault;
 
@@ -39,6 +42,9 @@ public class AiPersona {
     void onCreate() {
         if (createdAt == null) {
             createdAt = Instant.now();
+        }
+        if (avatarKey == null || avatarKey.isBlank()) {
+            avatarKey = "calm";
         }
     }
 
@@ -62,6 +68,9 @@ public class AiPersona {
 
     public String getAvatarEmoji() { return avatarEmoji; }
     public void setAvatarEmoji(String avatarEmoji) { this.avatarEmoji = avatarEmoji; }
+
+    public String getAvatarKey() { return avatarKey; }
+    public void setAvatarKey(String avatarKey) { this.avatarKey = avatarKey; }
 
     public boolean isDefault() { return isDefault; }
     public void setDefault(boolean isDefault) { this.isDefault = isDefault; }
